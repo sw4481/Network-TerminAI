@@ -126,6 +126,107 @@ pub fn install(port: u16, token: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Resolve the existing bundled/dev runtime, never PATH or a new dependency.
+pub(crate) fn companion_runtime() -> Result<PathBuf> {
+    let (python, _) = crate::commands::sidecar_spawn_target();
+    let path = PathBuf::from(python);
+    anyhow::ensure!(
+        path.is_absolute() && path.is_file(),
+        "unsupported hook adapter: bundled/dev Python interpreter unavailable"
+    );
+    Ok(path)
+}
+
+pub(crate) const COMPANION_HELPER: &str = include_str!("agent_hook_helper.py");
+
+pub(crate) fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+pub(crate) fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Epoch is captured in each command, never assigned when the request arrives.
+/// Existing running CLI sessions may require restart after settings rotation.
+pub fn build_hooks_settings_with_companion(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    python: &std::path::Path,
+    helper: &std::path::Path,
+) -> Result<serde_json::Value> {
+    anyhow::ensure!(
+        python.is_absolute() && helper.is_absolute(),
+        "hook adapter paths must be absolute"
+    );
+    anyhow::ensure!(
+        !epoch.is_empty() && epoch.len() <= 128 && !epoch.chars().any(char::is_control),
+        "invalid hook epoch"
+    );
+    let mut settings = build_hooks_settings(port, token);
+    for event in [
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Stop",
+        "Notification",
+    ] {
+        let args = [
+            python.to_string_lossy().into_owned(),
+            "-I".into(),
+            helper.to_string_lossy().into_owned(),
+            port.to_string(),
+            token.into(),
+            epoch.into(),
+            "claude-code".into(),
+            event.into(),
+        ];
+        let hook = if cfg!(windows) {
+            let command = format!(
+                "& {}",
+                args.iter()
+                    .map(|v| powershell_quote(v))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            serde_json::json!({"type":"command", "shell":"powershell", "command":command})
+        } else {
+            let command = args
+                .iter()
+                .map(|v| shell_quote(v))
+                .collect::<Vec<_>>()
+                .join(" ");
+            serde_json::json!({"type":"command", "command":command})
+        };
+        settings["hooks"][event] = serde_json::json!([{"hooks":[hook]}]);
+    }
+    Ok(settings)
+}
+
+/// App-owned assets only. Call again on an activation-epoch change.
+pub fn install_with_companion(port: u16, token: &str, epoch: &str) -> Result<PathBuf> {
+    let python = companion_runtime()?;
+    let dir = config_dir()?;
+    let helper = dir.join("agent-hook-helper.py");
+    let settings = build_hooks_settings_with_companion(port, token, epoch, &python, &helper)?;
+    // Reuse existing statusline installation behavior.
+    install(port, token)?;
+    std::fs::write(&helper, COMPANION_HELPER).context("write app-managed hook helper")?;
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_vec_pretty(&settings)?,
+    )
+    .context("write companion hooks")?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+#[path = "claude_hooks_companion_tests.rs"]
+mod companion_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

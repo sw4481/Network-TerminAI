@@ -408,6 +408,8 @@ fn spawn_pty_inner(
         }
     }
 
+    let generation = uuid::Uuid::new_v4().to_string();
+    cmd.env("CCIE_PTY_GENERATION", &generation);
     cmd.cwd(&opts.cwd);
     // This value is inherited only by the directly spawned ssh.exe and its
     // fixed LocalCommand. It must never appear in argv, terminal output or logs.
@@ -433,7 +435,6 @@ fn spawn_pty_inner(
 
     let child = pair.slave.spawn_command(cmd).context("spawn shell")?;
     let pid = child.process_id();
-    let generation = uuid::Uuid::new_v4().to_string();
     let alive = Arc::new(AtomicBool::new(true));
     #[cfg(any(target_os = "windows", test))]
     let exit_confirmed = Arc::new(AtomicBool::new(false));

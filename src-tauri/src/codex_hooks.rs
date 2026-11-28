@@ -135,6 +135,317 @@ pub fn install() -> Result<InstallOutcome> {
     }
 }
 
+/// Direct argv transport, so Codex does not need Bash or shell quoting.
+/// This adapter is completion-only; it never reports input/approval coverage.
+pub fn companion_notify_argv(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    python: &std::path::Path,
+    helper: &std::path::Path,
+) -> Result<Vec<String>> {
+    anyhow::ensure!(
+        python.is_absolute() && helper.is_absolute(),
+        "hook adapter paths must be absolute"
+    );
+    anyhow::ensure!(
+        !epoch.is_empty() && epoch.len() <= 128 && !epoch.chars().any(char::is_control),
+        "invalid hook epoch"
+    );
+    Ok(vec![
+        python.to_string_lossy().into_owned(),
+        "-I".into(),
+        helper.to_string_lossy().into_owned(),
+        port.to_string(),
+        token.into(),
+        epoch.into(),
+        "codex".into(),
+        "notify".into(),
+    ])
+}
+
+/// Preserve every pre-existing notify, including custom user programs. An
+/// AlreadyConfigured result means companion coverage is not installed here.
+pub fn merged_companion_config(existing: Option<&str>, argv: &[String]) -> Result<Option<String>> {
+    let mut doc: toml::Table = match existing {
+        Some(s) if !s.trim().is_empty() => toml::from_str(s).context("parse codex config")?,
+        _ => toml::Table::new(),
+    };
+    if doc.contains_key("notify") {
+        return Ok(None);
+    }
+    doc.insert(
+        "notify".into(),
+        toml::Value::Array(argv.iter().cloned().map(toml::Value::String).collect()),
+    );
+    Ok(Some(toml::to_string_pretty(&doc)?))
+}
+
+fn managed_notify_argv(existing: &str, expected: &[String]) -> Result<bool> {
+    let doc: toml::Table = toml::from_str(existing).context("parse codex config")?;
+    Ok(doc
+        .get("notify")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|args| {
+            args.len() == expected.len()
+                && args
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.as_str() == Some(b.as_str()))
+        }))
+}
+
+fn companion_script(argv: &[String]) -> Result<String> {
+    if cfg!(windows) {
+        Ok(format!(
+            "import sys\nsys.argv = {} + sys.argv[1:]\n{}",
+            serde_json::to_string(&argv[2..])?,
+            crate::claude_hooks::COMPANION_HELPER
+        ))
+    } else {
+        let command = argv
+            .iter()
+            .map(|s| crate::claude_hooks::shell_quote(s))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(format!("#!/bin/sh\nexec {command} \"$@\"\n"))
+    }
+}
+
+// Callback failures must never suppress the original notification. exec preserves
+// its argv, stdio and (on Unix) exit/signal semantics without a timeout or shell.
+const CHAIN_SCRIPT: &str = include_str!("codex_notify_chain.py");
+
+fn chain_script(argv: &[String]) -> Result<String> {
+    Ok(format!(
+        "CALLBACK = {}\nCALLBACK_ARGV = {}\n{}",
+        serde_json::to_string(crate::claude_hooks::COMPANION_HELPER)?,
+        serde_json::to_string(&argv[2..])?,
+        CHAIN_SCRIPT
+    ))
+}
+
+fn chain_notify(doc: &toml::Table, prefix: &[String]) -> Result<Option<Vec<String>>> {
+    let Some(value) = doc.get("notify") else {
+        return Ok(None);
+    };
+    let Some(args) = value.as_array() else {
+        return Ok(None);
+    };
+    // Runtime location can change between development and a bundled build.
+    // Ownership comes from the exact managed asset path and fixed argv shape,
+    // not the previous interpreter's location.
+    if args.len() < prefix.len()
+        || !args
+            .first()
+            .and_then(toml::Value::as_str)
+            .is_some_and(|s| std::path::Path::new(s).is_absolute() && !s.contains('\0'))
+        || !args
+            .iter()
+            .skip(1)
+            .zip(prefix.iter().skip(1))
+            .all(|(a, b)| a.as_str() == Some(b.as_str()))
+    {
+        return Ok(None);
+    }
+    let original = args[prefix.len()..]
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .context("invalid managed notify argument")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    validate_original(&original)?;
+    Ok(Some(original))
+}
+
+fn validate_original(argv: &[String]) -> Result<()> {
+    anyhow::ensure!(
+        !argv.is_empty() && !argv[0].is_empty() && argv.iter().all(|s| !s.contains('\0')),
+        "invalid original notify argv"
+    );
+    Ok(())
+}
+
+/// Explicit user opt-in only: retain an existing notify argv and append the
+/// completion callback. Normal refresh thereafter keeps that argv unchanged.
+/// Call under the same attention transition gate as normal hook refresh.
+/// Does not restart Codex; a running Codex may need relaunch to load its config.
+pub fn install_with_companion_chaining(
+    port: u16,
+    token: &str,
+    epoch: &str,
+) -> Result<InstallOutcome> {
+    install_companion(port, token, epoch, true)
+}
+
+pub fn install_with_companion(port: u16, token: &str, epoch: &str) -> Result<InstallOutcome> {
+    install_companion(port, token, epoch, false)
+}
+
+fn install_companion(port: u16, token: &str, epoch: &str, opt_in: bool) -> Result<InstallOutcome> {
+    let python = crate::claude_hooks::companion_runtime()?;
+    let dir = app_dir()?;
+    let path = codex_config_path()?;
+    install_companion_at(port, token, epoch, opt_in, &python, &dir, &path)
+}
+
+fn install_companion_at(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    opt_in: bool,
+    python: &std::path::Path,
+    dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<InstallOutcome> {
+    let helper = dir.join("agent-hook-helper.py");
+    let argv = companion_notify_argv(port, token, epoch, python, &helper)?;
+    // Preserve parse/read failures rather than overwriting an unreadable config.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("read codex config"),
+    };
+    let chain_path = dir.join("codex-notify-chain.py");
+    let chain_prefix = vec![
+        python.to_string_lossy().into_owned(),
+        "-I".into(),
+        chain_path.to_string_lossy().into_owned(),
+        "--".into(),
+    ];
+    let mut doc: toml::Table = match existing.as_deref() {
+        Some(s) if !s.trim().is_empty() => toml::from_str(s).context("parse codex config")?,
+        _ => toml::Table::new(),
+    };
+    let chained = chain_notify(&doc, &chain_prefix)?;
+    if chained.is_some() || (opt_in && doc.contains_key("notify")) {
+        anyhow::ensure!(
+            !cfg!(windows),
+            "notify chaining currently supports Unix exec semantics only"
+        );
+        let original = match chained.as_ref() {
+            Some(original) => original.clone(),
+            None => doc["notify"]
+                .as_array()
+                .context("notify must be an argv array")?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .context("notify arguments must be strings")
+                })
+                .collect::<Result<Vec<_>>>()?,
+        };
+        validate_original(&original)?;
+        // Refuse to wrap our legacy callback or a malformed chain recursively.
+        anyhow::ensure!(
+            !original.iter().any(|s| s == &chain_prefix[2]
+                || s == &dir.join("codex-notify.sh").to_string_lossy()
+                || s == &dir.join("codex-notify.py").to_string_lossy()),
+            "notify already references a managed adapter"
+        );
+        std::fs::create_dir_all(&dir)?;
+        // Atomic rotation: active Codex processes must never read a partial script.
+        let mut asset = tempfile::NamedTempFile::new_in(&dir)?;
+        use std::io::Write;
+        asset.write_all(chain_script(&argv)?.as_bytes())?;
+        asset
+            .persist(&chain_path)
+            .map_err(|e| e.error)
+            .context("rotate notify chain")?;
+        let runtime_changed = doc["notify"]
+            .as_array()
+            .and_then(|args| args.first())
+            .and_then(toml::Value::as_str)
+            != Some(chain_prefix[0].as_str());
+        if chained.is_none() || runtime_changed {
+            let notify = chain_prefix
+                .into_iter()
+                .chain(original)
+                .map(toml::Value::String)
+                .collect();
+            doc.insert("notify".into(), toml::Value::Array(notify));
+            // Config exists in this branch; atomic replacement preserves the old
+            // command if writing fails. Restrictive tempfile permissions protect argv.
+            let mut config =
+                tempfile::NamedTempFile::new_in(path.parent().context("config parent")?)?;
+            config.write_all(toml::to_string_pretty(&doc)?.as_bytes())?;
+            config
+                .persist(&path)
+                .map_err(|e| e.error)
+                .context("install notify chain")?;
+        }
+        return Ok(InstallOutcome::Installed);
+    }
+    if cfg!(windows)
+        && existing
+            .as_deref()
+            .map(|s| {
+                managed_notify_argv(
+                    s,
+                    &[dir.join("codex-notify.sh").to_string_lossy().into_owned()],
+                )
+            })
+            .transpose()?
+            .unwrap_or(false)
+    {
+        anyhow::bail!("unsupported hook adapter: existing Codex Bash notify on Windows; notify key left unchanged");
+    }
+    let managed_script = if cfg!(windows) {
+        dir.join("codex-notify.py")
+    } else {
+        dir.join("codex-notify.sh")
+    };
+    let notify = if cfg!(windows) {
+        vec![
+            python.to_string_lossy().into_owned(),
+            "-I".into(),
+            managed_script.to_string_lossy().into_owned(),
+        ]
+    } else {
+        vec![managed_script.to_string_lossy().into_owned()]
+    };
+    let managed = existing
+        .as_deref()
+        .map(|s| managed_notify_argv(s, &notify))
+        .transpose()?
+        .unwrap_or(false);
+    let updated = if managed {
+        None
+    } else {
+        let Some(updated) = merged_companion_config(existing.as_deref(), &notify)? else {
+            return Ok(InstallOutcome::AlreadyConfigured);
+        };
+        Some(updated)
+    };
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(&helper, crate::claude_hooks::COMPANION_HELPER)?;
+    // Existing managed notify key stays byte-for-byte untouched; rotate our asset.
+    std::fs::write(&managed_script, companion_script(&argv)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&managed_script, std::fs::Permissions::from_mode(0o755))?;
+    }
+    if let Some(updated) = updated {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, updated)?;
+    }
+    Ok(InstallOutcome::Installed)
+}
+
+#[cfg(test)]
+#[path = "codex_hooks_chain_tests.rs"]
+mod chain_tests;
+
+#[cfg(test)]
+#[path = "codex_hooks_companion_tests.rs"]
+mod companion_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
