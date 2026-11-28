@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { CourseReader } from './CourseReader';
+import type { CourseDetail, LessonView, ReviewRequest } from './types';
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+const provider = { provider: 'vllm', model: 'fixture', destination: 'https://provider.example', config_fingerprint: 'a'.repeat(64) };
+const artifact = { sha256: 'b'.repeat(64), bytes: 10 };
+const estimate = { currency: null, estimated_micros: null, maximum_micros: null, basis: 'Unknown', known: false };
+const source = { id: 'source', metadata: { title: 'Retained labels', kind: 'txt', origin: { kind: 'local' as const, display_name: 'labels.txt' }, sha256: 'a'.repeat(64), bytes: 19, extractor_version: 'fixture' }, quality: 'ready' as const, sections: 1 };
+const detail: CourseDetail = { course: { id: 'course', title: 'Labels', revision: 1, intake: { baseline: 'new', goals: 'learn', study_minutes: 10, mode: 'concise', generate_videos: false }, plan: { schema_version: 1, title: 'Labels', source_fingerprint: 'c'.repeat(64), analysis_manifest: artifact, coverage: artifact, lessons: [{ id: 'lesson', title: 'Labels lesson', objectives: ['Read labels'], prerequisites: [], study_minutes: 10, evidence_ids: ['source:0'], video: { selected: false, rationale: null, estimated_seconds: null, estimate } }], exclusions: [], conflicts: [], provider, production_estimate: estimate, prompt_version: '1' }, fingerprint: 'd'.repeat(64), active_approval_id: 'approval' }, state: 'needs_review', sources: [source], jobs: [], costs: { currency: 'USD', authorized_micros: 0, known_micros: 0, held_micros: 0, unknown_count: 0, remaining_micros: 0, overrun: false }, progress: { revision: 1, last_lesson_id: null, position: 0, completed_lesson_ids: [] }, outputs: null, blockers: [] };
+const initial: LessonView = { lesson: { schema_version: 1, id: 'lesson', title: 'Labels lesson', objectives: ['Read labels'], explanation_markdown: 'The source lists two labels.', worked_examples: [], misconceptions: [], diagrams: [], citations: [{ evidence_id: 'source:0', quote: 'Two labels' }], conflicts: [], limitations: ['Figure attribution remains unresolved.'], provider, prompt_version: 'courses-native-1' }, media: null, validation: { state: 'needs_review', checks: [], issues: ['Review the source'] }, review_target: { course_id: 'course', revision: 1, approval_id: 'approval', lesson_id: 'lesson', lesson_sha256: 'e'.repeat(64), validation_sha256: 'f'.repeat(64), source_content_sha256: 'a'.repeat(64) } };
+const previouslyAccepted: LessonView = { ...initial, validation: { state: 'passed', checks: [], issues: [] }, review: { id: 'previous-review', target: initial.review_target!, decision: 'accepted', note: 'Earlier acceptance rationale', reviewer: 'local_operator', created_at: '2026-11-22T01:00:00.000Z' } };
+const run = async (action?: () => Promise<unknown>) => { await action?.(); };
+let view: LessonView;
+beforeEach(() => {
+  view = structuredClone(initial);
+  vi.mocked(invoke).mockReset().mockImplementation(async (command, args) => {
+    if (command === 'course_lesson_get') return structuredClone(view);
+    if (command === 'course_source_get') return { source, sections: [{ ordinal: 0, locator: { kind: 'lines', start: 1, end: 1 }, status: 'ready', text: 'Two labels: U1, U2.' }], total: 1 };
+    if (command === 'course_progress_save') return (args as { request: { progress: unknown } }).request.progress;
+    if (command === 'course_lesson_review_save') {
+      const request = (args as { request: ReviewRequest }).request;
+      view = { ...view, validation: { ...view.validation, state: request.decision === 'accepted' ? 'passed' : 'needs_review' }, review: { id: request.decision === 'accepted' ? 'review-1' : 'review-2', target: request.target, decision: request.decision, note: request.note, reviewer: 'local_operator', created_at: '2026-11-22T02:00:00.000Z' } };
+      return structuredClone(view);
+    }
+    throw Error('Unexpected command');
+  });
+});
+afterEach(cleanup);
+async function openLesson() {
+  fireEvent.click(screen.getByRole('button', { name: 'Labels lesson' }));
+  await screen.findByText('The source lists two labels.');
+  fireEvent.click(screen.getByText('Review this lesson against its sources'));
+}
+it('shows retained evidence and records explicit source review independently of reading completion', async () => {
+  render(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  await openLesson();
+  const accept = screen.getByRole('button', { name: 'Accept as reviewed' });
+  expect(accept).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Needs correction' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Mark complete manually' }));
+  await waitFor(() => expect(vi.mocked(invoke).mock.calls.some(([name]) => name === 'course_progress_save')).toBe(true));
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => name === 'course_lesson_review_save')).toBe(false);
+  fireEvent.click(screen.getByText(/Source citations/));
+  fireEvent.click(screen.getByRole('button', { name: 'Source 1 / Retained labels' }));
+  await screen.findByText('Retained labels');
+  fireEvent.click(screen.getByLabelText('I compared this lesson with its retained source evidence.'));
+  expect(accept).toBeEnabled();
+  fireEvent.click(accept);
+  await screen.findByRole('heading', { name: 'Source reviewed by local operator' });
+  expect(screen.getByRole('note', { name: 'Local source review' })).toHaveTextContent('not automated factual certification');
+  expect(screen.queryByRole('note', { name: 'Unverified lesson draft' })).not.toBeInTheDocument();
+  const request = vi.mocked(invoke).mock.calls.find(([name]) => name === 'course_lesson_review_save')![1] as { request: ReviewRequest };
+  expect(request.request).toEqual({ target: initial.review_target, expected_review_id: null, decision: 'accepted', note: '', acknowledge_source_review: true });
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /generate|analyze|retry/.test(name))).toBe(false);
+  fireEvent.click(screen.getByLabelText('I compared this lesson with its retained source evidence.'));
+  expect(screen.getByRole('button', { name: 'Needs correction' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Review note (required for correction)'), { target: { value: 'Remove an unsupported implication.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Needs correction' }));
+  await screen.findByRole('heading', { name: 'Needs correction — local source review' });
+  expect(screen.getByRole('note', { name: 'Unverified lesson draft' })).toBeInTheDocument();
+  const requests = vi.mocked(invoke).mock.calls.filter(([name]) => name === 'course_lesson_review_save');
+  expect((requests[1][1] as { request: ReviewRequest }).request.expected_review_id).toBe('review-1');
+});
+it.each(['course', 'revision'])('clears an accepted lesson when the displayed %s changes', async changed => {
+  view = structuredClone(previouslyAccepted);
+  const { rerender } = render(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  await openLesson();
+  expect(screen.getByRole('heading', { name: 'Source reviewed by local operator' })).toBeInTheDocument();
+  const next = { ...detail, course: { ...detail.course, ...(changed === 'course' ? { id: 'other-course' } : { revision: 2 }) } };
+  rerender(<CourseReader detail={next} capabilities={null} run={run} busy={false} />);
+  expect(screen.queryByRole('heading', { name: 'Source reviewed by local operator' })).not.toBeInTheDocument();
+  expect(screen.queryByText('The source lists two labels.')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Accept as reviewed' })).not.toBeInTheDocument();
+});
+it('ignores an in-flight old lesson reply after the revision changes', async () => {
+  let resolve!: (value: LessonView) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise<LessonView>(done => { resolve = done; }));
+  const { rerender } = render(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Labels lesson' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Loading saved lesson');
+  rerender(<CourseReader detail={{ ...detail, course: { ...detail.course, revision: 2 } }} capabilities={null} run={run} busy={false} />);
+  await act(async () => { resolve(structuredClone(previouslyAccepted)); });
+  expect(screen.queryByRole('heading', { name: 'Source reviewed by local operator' })).not.toBeInTheDocument();
+  expect(screen.queryByText('The source lists two labels.')).not.toBeInTheDocument();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+it('keeps previous notes as history and requires a freshly entered correction reason', async () => {
+  view = structuredClone(previouslyAccepted);
+  render(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  await openLesson();
+  expect(screen.getByRole('note', { name: 'Local source review' })).toHaveTextContent('Earlier acceptance rationale');
+  expect(screen.getByLabelText('Review note (required for correction)')).toHaveValue('');
+  fireEvent.click(screen.getByLabelText('I compared this lesson with its retained source evidence.'));
+  const correction = screen.getByRole('button', { name: 'Needs correction' });
+  expect(correction).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Review note (required for correction)'), { target: { value: 'Fresh correction reason' } });
+  expect(correction).toBeEnabled(); fireEvent.click(correction);
+  await screen.findByRole('heading', { name: 'Needs correction — local source review' });
+  expect(screen.getByLabelText('Review note (required for correction)')).toHaveValue('');
+  const saved = vi.mocked(invoke).mock.calls.find(([name]) => name === 'course_lesson_review_save')![1] as { request: ReviewRequest };
+  expect(saved.request.note).toBe('Fresh correction reason');
+  expect(saved.request.expected_review_id).toBe('previous-review');
+});
+it('clears a stale visible target and shows a failed decision without accepting content', async () => {
+  const { rerender } = render(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  await openLesson();
+  fireEvent.click(screen.getByLabelText('I compared this lesson with its retained source evidence.'));
+  rerender(<CourseReader detail={{ ...detail, course: { ...detail.course, revision: 2 } }} capabilities={null} run={run} busy={false} />);
+  expect(screen.queryByRole('button', { name: 'Accept as reviewed' })).not.toBeInTheDocument();
+  expect(screen.queryByText('The source lists two labels.')).not.toBeInTheDocument();
+  rerender(<CourseReader detail={detail} capabilities={null} run={run} busy={false} />);
+  await openLesson();
+  fireEvent.click(screen.getByLabelText('I compared this lesson with its retained source evidence.'));
+  vi.mocked(invoke).mockRejectedValueOnce(new Error('Review changed; reload the lesson.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Accept as reviewed' }));
+  await screen.findByRole('alert');
+  expect(screen.getByRole('note', { name: 'Unverified lesson draft' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Source reviewed by local operator' })).not.toBeInTheDocument();
+});

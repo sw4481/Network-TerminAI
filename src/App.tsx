@@ -10,6 +10,7 @@ import { Settings } from "./windows/Settings";
 import { CommandPalette } from "./components/CommandPalette";
 import { WorkflowRunner } from "./components/WorkflowRunner";
 import { GlobalCommandBar } from "./components/GlobalCommandBar";
+import { CoursesWorkspace, LEARNING_MENU_EVENT } from "./features/courses/CoursesWorkspace";
 import { NotebookLibrary } from "./components/notebooks/NotebookLibrary";
 import { NotebookPanel } from "./components/notebooks/NotebookPanel";
 import { getRunnableNotebook } from "./lib/runnableNotebook";
@@ -127,6 +128,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [coursesOpen, setCoursesOpen] = useState(false);
   const [notebookLibraryOpen, setNotebookLibraryOpen] = useState(false);
   const [openNotebook, setOpenNotebook] = useState<RunnableNotebookDto | null>(null);
   const [sshModalOpen, setSshModalOpen] = useState(false);
@@ -891,6 +893,9 @@ export default function App() {
     }));
     unlistens.push(listen('menu:open_workflows', () => {
       setWorkflowOpen(true);
+    }));
+    unlistens.push(listen(LEARNING_MENU_EVENT, () => {
+      setCoursesOpen(true);
     }));
     unlistens.push(listen('menu:open_notebooks', () => {
       setNotebookLibraryOpen(true);
@@ -1751,6 +1756,7 @@ export default function App() {
           onClose={() => setWorkflowOpen(false)}
         />
       )}
+      {coursesOpen && <CoursesWorkspace onClose={() => setCoursesOpen(false)} />}
       <NotebookLibrary
         open={notebookLibraryOpen}
         onClose={() => setNotebookLibraryOpen(false)}

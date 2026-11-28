@@ -28,6 +28,7 @@ pub mod command_parser;
 pub mod commands;
 pub mod config;
 pub mod copilot_canvas;
+pub mod courses;
 pub mod dap;
 pub mod database;
 pub mod db;
@@ -868,6 +869,36 @@ pub fn run() {
             commands::pcap::pcap_follow_stream,
             commands::pcap::pcap_export,
             // RAG vendor-aware completion (Plan 12)
+            commands::courses::course_capabilities,
+            commands::courses::course_list,
+            commands::courses::course_costs_get,
+            commands::courses::course_cost_reconcile,
+            commands::courses::course_create,
+            commands::courses::course_get,
+            commands::courses::course_intake_save,
+            commands::courses::course_reanalysis_prepare,
+            commands::courses::course_add_sources,
+            commands::courses::course_source_get,
+            commands::courses::course_crawl_preview,
+            commands::courses::course_crawl_get,
+            commands::courses::course_crawl_approve,
+            commands::courses::course_crawl_start,
+            commands::courses::course_analysis_disclosure,
+            commands::courses::course_analyze_start,
+            commands::courses::course_plan_get,
+            commands::courses::course_coverage_get,
+            commands::courses::course_plan_save,
+            commands::courses::course_plan_approve,
+            commands::courses::course_generate_start,
+            commands::courses::course_job_get,
+            commands::courses::course_job_cancel,
+            commands::courses::course_job_resume,
+            commands::courses::course_task_retry,
+            commands::courses::course_lesson_get,
+            commands::courses::course_lesson_review_save,
+            commands::courses::course_progress_save,
+            commands::courses::course_media_get,
+            commands::courses::course_export,
             commands::rag::rag_upload,
             commands::rag::rag_list_documents,
             commands::rag::rag_delete_document,
@@ -1196,13 +1227,14 @@ pub fn run() {
             let tool_palette = MenuItem::with_id(app, "open_palette", "Command Palette", true, Some("CmdOrCtrl+K"))?;
             let tool_workflows = MenuItem::with_id(app, "open_workflows", "Workflows", true, Some("CmdOrCtrl+Shift+W"))?;
             let tool_notebooks = MenuItem::with_id(app, "open_notebooks", "Notebooks", true, Some("CmdOrCtrl+Shift+N"))?;
+            let tool_learning = MenuItem::with_id(app, "open_learning", "Learning…", true, None::<&str>)?;
             let tool_subnet = MenuItem::with_id(app, "subnet_new", "Subnet Calculator", true, Some("CmdOrCtrl+Shift+U"))?;
             let tool_mac_lookup = MenuItem::with_id(app, "mac_lookup_open", "MAC Address Lookup", true, None::<&str>)?;
             let tools_menu = Submenu::with_items(
                 app,
                 "Tools",
                 true,
-                &[&tool_palette, &tool_workflows, &tool_notebooks, &tool_subnet, &tool_mac_lookup],
+                &[&tool_palette, &tool_workflows, &tool_notebooks, &tool_learning, &tool_subnet, &tool_mac_lookup],
             )?;
 
             // Troubleshoot menu (Plan 15) — AI-driven troubleshooting tree.
@@ -1377,6 +1409,7 @@ pub fn run() {
                     "fanout_groups" => { window.emit("menu:fanout_groups", ()).ok(); }
                     "open_palette" => { window.emit("menu:open_palette", ()).ok(); }
                     "open_workflows" => { window.emit("menu:open_workflows", ()).ok(); }
+                    "open_learning" => { window.emit("menu:open-learning", ()).ok(); }
                     "open_notebooks" => { window.emit("menu:open_notebooks", ()).ok(); }
                     "subnet_new" => { window.emit("menu:subnet_new", ()).ok(); }
                     "mac_lookup_open" => { window.emit("menu:mac_lookup_open", ()).ok(); }
@@ -1869,6 +1902,11 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::Exit => {
+                if let Ok(runtime) = &app_handle.state::<commands::AppState>().courses {
+                    if !runtime.shutdown_workspace() {
+                        tracing::warn!("courses: shutdown deadline reached; startup will reconcile interrupted work");
+                    }
+                }
                 app_lifecycle::cleanup_before_process_exit(app_handle);
             }
             _ => {}

@@ -1,0 +1,18 @@
+[project]
+name = "terminai-course-compiler"
+version = "0.1.0"
+description = "Optional isolated, single-request native course compiler worker"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "deeptutor[books,server]==1.7.4",
+  "openai==3.57.0",
+  "httpx==0.28.1",
+  "httpx2==2.16.2",
+]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/terminai_course_compiler"]

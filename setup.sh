@@ -40,6 +40,10 @@ echo "Creating the frozen Python sidecar environment..."
     uv sync --frozen --extra dev
 )
 
+# Tauri validates this resource path even in source builds. Debug mode uses
+# the live .venv; an empty placeholder must not install/shadow an interpreter.
+mkdir -p sidecar/dist/python
+
 # pyATS/Genie is unavailable on Windows. The wrapper is optional there; the
 # sidecar falls back to its other parsers when the wrapper is not installed.
 if [[ -x sidecar/.venv/bin/python ]]; then

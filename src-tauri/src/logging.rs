@@ -21,8 +21,23 @@ pub(crate) fn ssh_privacy_installed() -> bool {
     SSH_PRIVACY_INSTALLED.load(Ordering::Acquire)
 }
 
-// Peer-controlled payloads appear at every russh level, including future modules.
+/// True only after the mandatory SSH/HTTP privacy layer and log bridge installed.
+/// Fetchers must fail closed if application logging initialization failed.
+pub fn http_privacy_installed() -> bool {
+    ssh_privacy_installed()
+}
+
+// Peer-controlled SSH/HTTP payloads appear at every level, including future modules.
 struct SshWirePrivacy;
+fn wire_target(target: &str) -> bool {
+    russh_target(target)
+        || ["reqwest", "hyper", "h2"].iter().any(|root| {
+            target == *root
+                || target
+                    .strip_prefix(root)
+                    .is_some_and(|s| s.starts_with("::"))
+        })
+}
 fn russh_target(target: &str) -> bool {
     target == "russh" || target.starts_with("russh::")
 }
@@ -33,17 +48,17 @@ struct LogTarget {
 impl Visit for LogTarget {
     fn record_str(&mut self, field: &Field, value: &str) {
         if field.name() == "log.target" {
-            self.wire = russh_target(value);
+            self.wire = wire_target(value);
         }
     }
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
 }
 impl<S: Subscriber> Layer<S> for SshWirePrivacy {
     fn enabled(&self, metadata: &Metadata<'_>, _: LayerContext<'_, S>) -> bool {
-        !russh_target(metadata.target())
+        !wire_target(metadata.target())
     }
     fn event_enabled(&self, event: &Event<'_>, _: LayerContext<'_, S>) -> bool {
-        if russh_target(event.metadata().target()) {
+        if wire_target(event.metadata().target()) {
             return false;
         }
         // tracing-log events use target `log`; inspect the real target without formatting payloads.

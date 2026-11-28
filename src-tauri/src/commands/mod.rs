@@ -3,6 +3,7 @@ pub mod ai;
 pub mod appearance;
 pub mod browser;
 pub mod copilot_canvas;
+pub mod courses;
 pub mod dap;
 pub mod diagrams;
 pub mod drift;
@@ -373,6 +374,8 @@ pub struct AppState {
     /// Capability-scoped Network Architect access to explicitly attached PTYs.
     pub terminal_agent: Arc<crate::terminal_agent::TerminalAgentManager>,
     pub db: Arc<Mutex<rusqlite::Connection>>,
+    /// Held database-scoped course ownership; errors disable course work in this instance.
+    pub courses: Result<Arc<crate::courses::runtime::CourseRuntime>, String>,
     pub agent: Arc<AgentBridge>,
     pub mcp_bridge: Arc<crate::mcp::McpBridge>,
     pub skills_loader: Arc<skills::SkillsLoader>,
@@ -499,6 +502,12 @@ impl AppState {
         let agent = Arc::new(AgentBridge::new(python, args));
 
         let db_arc = Arc::new(Mutex::new(db));
+        let courses = crate::courses::runtime::CourseRuntime::open(db_arc.clone(), &db_path)
+            .map(Arc::new)
+            .map_err(|error| format!("Course runtime unavailable: {error:#}"));
+        if let Err(error) = &courses {
+            tracing::warn!(%error, "courses: this instance cannot own course work");
+        }
         let telemetry = telemetry::create_service(
             db_arc.clone(),
             db_path
@@ -588,6 +597,7 @@ impl AppState {
             pty_spawn_lock: Arc::new(tokio::sync::Mutex::new(())),
             terminal_agent: Arc::new(crate::terminal_agent::TerminalAgentManager::default()),
             db: db_arc.clone(),
+            courses,
             agent,
             mcp_bridge,
             skills_loader,

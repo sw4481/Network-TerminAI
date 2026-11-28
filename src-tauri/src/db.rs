@@ -60,30 +60,30 @@ pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     // new so the user's sessions/vault/RAG data is recoverable. Only runs
     // when there are actually pending migrations, so a normal boot with an
     // up-to-date (and potentially large) DB pays nothing.
-    if let Err(e) = backup_before_pending_migrations(&mut conn, path) {
-        // A backup failure must never block boot — log and continue.
-        tracing::warn!("pre-migration DB backup skipped: {e:#}");
-    }
+    backup_before_pending_migrations(&mut conn, path)
+        .context("pre-migration backup failed; migrations were not started")?;
     migrations::runner()
         .run(&mut conn)
         .context("run migrations")?;
     Ok(conn)
 }
 
-/// Number of recent pre-migration backups to retain. Older ones are pruned.
-const MAX_DB_BACKUPS: usize = 3;
-
-/// If the embedded migration set is ahead of what's applied to `conn`, copy the
-/// on-disk DB at `path` to a timestamped `<name>.bak-<unix_ts>` sibling before
-/// migrations run, then prune to the [`MAX_DB_BACKUPS`] most recent backups.
-///
-/// No-ops (no backup) when the DB is empty/new or already fully migrated.
+/// Before pending migrations, save and integrity-check a SQLite snapshot,
+/// including committed WAL data. Existing backups are never overwritten/pruned;
+/// retention is manual until historical backup health can be established.
+/// No-ops when the DB is empty/new or already fully migrated.
 fn backup_before_pending_migrations(conn: &mut Connection, path: &Path) -> Result<()> {
-    // Nothing to protect if the file doesn't exist yet or is empty (fresh DB).
-    let is_empty = std::fs::metadata(path)
-        .map(|m| m.len() == 0)
-        .unwrap_or(true);
-    if is_empty {
+    // SQLite's explicit in-memory database has no backing file to protect.
+    if path == Path::new(":memory:") {
+        return Ok(());
+    }
+    // Connection::open has already created a fresh file. Missing/inaccessible
+    // metadata now means unknown source state, never proof of an empty DB.
+    if std::fs::metadata(path)
+        .context("read source database metadata before backup")?
+        .len()
+        == 0
+    {
         return Ok(());
     }
 
@@ -104,6 +104,15 @@ fn backup_before_pending_migrations(conn: &mut Connection, path: &Path) -> Resul
         return Ok(()); // already up to date — no migration will run
     }
 
+    // Establish a read snapshot so concurrent WAL commits cannot restart copying.
+    let snapshot = conn
+        .transaction()
+        .context("begin backup read transaction")?;
+    snapshot
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .context("pin backup read snapshot")?;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -112,42 +121,81 @@ fn backup_before_pending_migrations(conn: &mut Connection, path: &Path) -> Resul
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("sessions.db");
-    let backup = path.with_file_name(format!("{file_name}.bak-{ts}"));
-    std::fs::copy(path, &backup).context("copy DB to pre-migration backup")?;
-    tracing::info!(
-        "backed up DB before migrating {last_applied} -> {latest_embedded}: {}",
-        backup.display()
-    );
-
-    prune_old_backups(path, file_name);
+    // Resolve parent aliases (e.g. macOS /var -> /private/var) before NOFOLLOW.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = std::fs::canonicalize(parent).context("resolve backup directory")?;
+    let backup = parent.join(format!("{file_name}.bak-{ts}-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // Exclusive reservation rejects existing files/symlinks. Failed new copies
+    // remain private evidence; only integrity-checked copies are logged as valid.
+    let file = options
+        .open(&backup)
+        .context("reserve private backup file")?;
+    let mut destination = Connection::open_with_flags(
+        &backup,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .context("open backup destination")?;
+    destination.busy_timeout(std::time::Duration::from_millis(100))?;
+    {
+        use rusqlite::backup::{Backup, StepResult};
+        let copy = Backup::new(&snapshot, &mut destination).context("start SQLite backup")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!("SQLite backup timed out; migrations were not started");
+            }
+            match copy.step(128).context("copy SQLite backup pages")? {
+                StepResult::Done => break,
+                StepResult::Busy | StepResult::Locked => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                _ => {}
+            }
+        }
+    }
+    {
+        let mut check = destination
+            .prepare("PRAGMA integrity_check")
+            .context("prepare backup integrity check")?;
+        let mut rows = check.query([]).context("run backup integrity check")?;
+        let mut healthy = false;
+        while let Some(row) = rows.next().context("read backup integrity result")? {
+            let result: String = row.get(0).context("read backup integrity status")?;
+            if result != "ok" || healthy {
+                // SQLite diagnostics may contain application data: do not expose them.
+                anyhow::bail!("backup integrity check failed; migrations were not started");
+            }
+            healthy = true;
+        }
+        anyhow::ensure!(healthy, "backup integrity check returned no result");
+    }
+    destination
+        .close()
+        .map_err(|(_, e)| e)
+        .context("close verified backup")?;
+    file.sync_all().context("sync verified backup")?;
+    // Unix requires syncing the directory entry as well as the new file.
+    // std has no portable directory-sync operation on non-Unix platforms.
+    #[cfg(unix)]
+    std::fs::File::open(&parent)
+        .context("open backup directory for sync")?
+        .sync_all()
+        .context("sync backup directory")?;
+    snapshot
+        .commit()
+        .context("finish backup read transaction")?;
+    tracing::info!("verified DB backup before migrating {last_applied} -> {latest_embedded}");
     Ok(())
-}
-
-/// Keep only the [`MAX_DB_BACKUPS`] newest `<name>.bak-*` files next to `path`.
-fn prune_old_backups(path: &Path, file_name: &str) {
-    let Some(dir) = path.parent() else { return };
-    let prefix = format!("{file_name}.bak-");
-    let mut backups: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with(&prefix))
-                    .unwrap_or(false)
-            })
-            .collect(),
-        Err(_) => return,
-    };
-    if backups.len() <= MAX_DB_BACKUPS {
-        return;
-    }
-    // Filenames end in a unix timestamp, so lexical sort == chronological.
-    backups.sort();
-    let to_remove = backups.len() - MAX_DB_BACKUPS;
-    for old in backups.into_iter().take(to_remove) {
-        let _ = std::fs::remove_file(old);
-    }
 }
 
 /// Apply all embedded migrations against an already-opened, mutable
@@ -170,6 +218,10 @@ pub fn default_db_path() -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(&dir).context("create config dir")?;
     Ok(dir.join("sessions.db"))
 }
+
+#[cfg(test)]
+#[path = "db_backup_metadata_tests.rs"]
+mod backup_metadata_tests;
 
 #[cfg(test)]
 mod tests {

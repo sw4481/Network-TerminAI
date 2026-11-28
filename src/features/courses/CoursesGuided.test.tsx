@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { CoursesWorkspace } from './CoursesWorkspace';
+const artifact = { sha256: 'a'.repeat(64), bytes: 20 };
+const estimate = { known: false, currency: null, estimated_micros: null, maximum_micros: null, basis: 'Unknown' };
+const savedPlan = (provider: { provider: string; model: string; destination: string; config_fingerprint: string }) => ({ schema_version: 1 as const, title: 'Saved plan', source_fingerprint: 'source', analysis_manifest: artifact, coverage: artifact, lessons: [], exclusions: [], conflicts: [], provider, production_estimate: estimate, prompt_version: '1' });
+import type { CourseDetail } from './types';
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+const provider = { provider: 'vllm', model: 'Synthetic model', destination: 'http://127.0.0.1:8000/v1', config_fingerprint: 'preview-only' };
+let detail: CourseDetail;
+beforeEach(() => {
+  localStorage.clear();
+  detail = { course: { id: 'guided', title: 'Synthetic course', revision: 1, intake: { baseline: '', goals: 'Learn', study_minutes: 30, mode: 'concise', generate_videos: false }, plan: null, fingerprint: 'source', active_approval_id: null }, state: 'draft', sources: [{ id: 'source', metadata: { title: 'Synthetic guide', kind: 'txt', origin: { kind: 'local', display_name: 'synthetic.txt' }, sha256: 'a'.repeat(64), bytes: 20, extractor_version: '1' }, quality: 'ready', sections: 1 }], jobs: [], costs: { currency: 'USD', authorized_micros: null, known_micros: 0, held_micros: 0, unknown_count: 0, remaining_micros: null, overrun: false }, progress: { revision: 1, last_lesson_id: null, position: 0, completed_lesson_ids: [] }, outputs: null, blockers: [] };
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === 'course_list') return [detail.course];
+    if (command === 'course_capabilities') return { platform: 'test', ...Object.fromEntries(['documents', 'advanced_documents', 'audio_wav', 'analysis', 'generation', 'export', 'video'].map(name => [name, { available: name !== 'video', reason: null }])) };
+    if (command === 'course_get') return structuredClone(detail);
+    if (command === 'course_plan_get') return { course: detail.course, syllabus: detail.course.plan, analysis_complete: !!detail.course.plan, blockers: [] };
+    if (command === 'course_analysis_disclosure') return { course_id: 'guided', revision: 1, source_fingerprint: 'source', provider, section_count: 1, text_bytes: 20, estimate: { known: false, currency: null, estimated_micros: null, maximum_micros: null, basis: 'Unknown' }, warnings: [], pricing: null };
+    if (command === 'course_analyze_start') return {};
+    throw Error(`Unexpected ${command}`);
+  });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+async function outline() {
+  render(<CoursesWorkspace onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic course Revision 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue to outline' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review analysis destination' }));
+  await screen.findByText(provider.destination);
+}
+it('uses three guided steps with costs off and no authorization on navigation or preference changes', async () => {
+  await outline();
+  expect(screen.getByRole('navigation', { name: 'Course steps' }).querySelectorAll('button')).toHaveLength(3);
+  expect(screen.getByLabelText('Currency (three uppercase letters)')).not.toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.click(screen.getByLabelText('Show spending controls'));
+  expect(screen.getByLabelText('Currency (three uppercase letters)')).toBeVisible();
+  fireEvent.click(screen.getByLabelText('Show spending controls'));
+  expect(screen.getByLabelText('Currency (three uppercase letters)')).not.toBeVisible();
+  expect(localStorage.getItem('courses.showCosts')).toBe('false');
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /start|approve|save/.test(name))).toBe(false);
+  expect(screen.getByRole('button', { name: 'Authorize source analysis' })).toBeDisabled();
+});
+it('requires fresh source consent separately from explicit self-operated attestation and invalidates unchecking', async () => {
+  await outline();
+  const analysis = screen.getByRole('button', { name: 'Authorize source analysis' });
+  fireEvent.click(screen.getByLabelText(/I operate this provider/));
+  expect(analysis).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/Authorize sending retained source/));
+  expect(analysis).toBeEnabled();
+  fireEvent.click(screen.getByLabelText(/I operate this provider/));
+  expect(analysis).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I operate this provider/));
+  fireEvent.click(analysis);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('course_analyze_start', { request: { course_id: 'guided', expected_revision: 1, authorization: { source_fingerprint: 'source', provider_fingerprint: 'preview-only', budget: { currency: 'USD', limit_micros: 0 }, pricing: { kind: 'no_provider_charge', currency: 'USD', provenance: 'User attests: I operate this provider and it does not charge per request.', acknowledged: true }, accept_unknown_pricing: true, allow_external_processing: true } } }));
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /plan_approve|generate_start/.test(name))).toBe(false);
+});
+it('keeps unknown liability visible with spending hidden and opens the complete controls on request', async () => {
+  detail.costs.unknown_count = 1;
+  await outline();
+  expect(screen.getByRole('alert')).toHaveTextContent('needs reconciliation');
+  expect(screen.getByLabelText('Currency (three uppercase letters)')).not.toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Review spending authorization' }));
+  expect(screen.getByLabelText('Show spending controls')).toBeChecked();
+  expect(screen.getByLabelText('Currency (three uppercase letters)')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Review individual charges' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Authorize source analysis' })).toBeDisabled();
+});
+it('renders and toggles the display preference even when browser storage is blocked', async () => {
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw Error('Storage blocked'); });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('Storage blocked'); });
+  await outline();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.click(screen.getByLabelText('Show spending controls'));
+  expect(screen.getByLabelText('Show spending controls')).toBeChecked();
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /start|approve|save/.test(name))).toBe(false);
+});
+it('does not route a new outline to the reader because an older revision generated lessons', async () => {
+  detail.course.revision = 2;
+  detail.course.plan = savedPlan(provider);
+  detail.jobs = [{ id: 'historical', course_id: 'guided', revision: 1, approval_id: 'old', kind: 'generation', state: 'completed', sequence: 1, stage: 'Saved', completed_items: 1, total_items: 1, tasks: [{ key: 'lesson_old', attempt: 1, kind: 'text', state: 'completed', error: null }], error: null }];
+  render(<CoursesWorkspace onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic course Revision 2' }));
+  expect(await screen.findByRole('button', { name: 'Outline', current: 'step' })).toBeVisible();
+});
+it('opens closed provider settings before scrolling and focusing authorization from the sticky action', async () => {
+  detail.course.plan = savedPlan(provider);
+  render(<CoursesWorkspace onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic course Revision 1' }));
+  const shortcut = await screen.findByRole('button', { name: 'Provider authorization' });
+  const setup = document.querySelector<HTMLDetailsElement>('.courses-provider-setup')!;
+  expect(setup.open).toBe(false);
+  fireEvent.click(shortcut);
+  expect(setup.open).toBe(true);
+  expect(screen.getByRole('region', { name: 'Production pricing and budget' })).toHaveFocus();
+  expect(screen.getByLabelText(/I operate this provider/)).toBeVisible();
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /start|approve|save/.test(name))).toBe(false);
+});
+it('does not reuse a self-operated analysis attestation for a different saved production provider', async () => {
+  detail.course.plan = savedPlan({ ...provider, destination: 'https://paid-production.example/v1', config_fingerprint: 'production-A' });
+  render(<CoursesWorkspace onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic course Revision 1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Review destination / rebuild outline' }));
+  await screen.findByText(provider.destination);
+  fireEvent.click(screen.getByLabelText(/I operate this provider/));
+  fireEvent.click(screen.getByText('Advanced approval controls'));
+  fireEvent.click(screen.getByLabelText(/I reviewed the saved syllabus/));
+  expect(screen.getByRole('button', { name: 'Approve immutable production plan' })).toBeDisabled();
+  const setup = document.querySelector<HTMLDetailsElement>('.courses-provider-setup')!;
+  setup.open = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Review saved production destination' }));
+  expect(setup.open).toBe(true);
+  expect(screen.getByRole('region', { name: 'Production pricing and budget' })).toHaveFocus();
+  expect(screen.getByLabelText(/I operate this provider/)).not.toBeChecked();
+  expect(screen.getByRole('button', { name: 'Approve immutable production plan' })).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I operate this provider/));
+  fireEvent.click(screen.getByLabelText(/I reviewed the saved syllabus/));
+  expect(screen.getByRole('button', { name: 'Approve immutable production plan' })).toBeEnabled();
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => /start|approve|save/.test(name))).toBe(false);
+});
+it('opens courses with generated jobs at the reader, not at material import', async () => {
+  detail.jobs = [{ id: 'saved', course_id: 'guided', revision: 1, approval_id: 'approval', kind: 'generation', state: 'needs_review', sequence: 1, stage: 'Drafts saved', completed_items: 1, total_items: 1, tasks: [{ key: 'lesson_saved', attempt: 1, kind: 'text', state: 'completed', error: null }], error: null }];
+  render(<CoursesWorkspace onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic course Revision 1' }));
+  expect(await screen.findByRole('button', { name: 'Course', current: 'step' })).toBeVisible();
+  expect(screen.getByText('Your course')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Choose source files' })).not.toBeInTheDocument();
+});

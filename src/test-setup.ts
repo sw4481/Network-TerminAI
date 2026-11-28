@@ -4,6 +4,14 @@ import '@testing-library/jest-dom/vitest';
 // graph/canvas tests) touch during init. Each polyfill is guarded so it
 // won't override a real DOM impl if the runtime ever provides one.
 
+// jsdom has no layout scrolling; native viewport behavior is checked separately.
+if (typeof HTMLElement.prototype.scrollIntoView !== "function") {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value() {},
+  });
+}
+
 if (typeof globalThis.ResizeObserver === "undefined") {
   // ReactFlow v12 invokes `new ResizeObserver(...)` during init; jsdom
   // does not provide one. A no-op shim is sufficient because our unit
