@@ -369,7 +369,7 @@ async fn deadline_bounds_body_reads_and_accumulates_across_redirects() {
 
 #[tokio::test]
 async fn content_type_and_location_headers_are_bounded() {
-    for response in [
+    for (response_index, response) in [
         format!(
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Type: text/plain;{}\r\n\r\n",
             "x".repeat(257)
@@ -380,15 +380,26 @@ async fn content_type_and_location_headers_are_bounded() {
         ),
         "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: /a\r\nLocation: /b\r\n\r\n"
             .to_owned(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (address, thread) = scripted_peer(vec![response.into_bytes()], Duration::ZERO);
         let error = fetcher(address)
             .fetch(&format!("http://pinned.fixture.org:{}/", address.port()))
             .await
             .err()
             .unwrap();
-        thread.join().unwrap();
-        assert!(error.to_string().contains("header"), "{error:?}");
+        assert_eq!(thread.join().unwrap().len(), 1);
+        // The HTTP parser may reject the response before our header checks.
+        // Both layers must fail closed without exposing peer-controlled values.
+        assert!(
+            matches!(
+                error.to_string().as_str(),
+                "Duplicate or oversized source header" | "Source HTTP request failed"
+            ),
+            "response case {response_index}: {error:?}"
+        );
     }
 }
 

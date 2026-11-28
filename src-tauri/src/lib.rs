@@ -19,6 +19,7 @@ pub mod agent_bridge;
 pub mod agents;
 pub mod api_runner;
 mod app_lifecycle;
+pub mod attention;
 pub mod bridge;
 pub mod browser;
 pub mod change_verify;
@@ -77,6 +78,7 @@ pub mod vault;
 pub mod whatsapp;
 
 use commands::AppState;
+use tauri::Emitter;
 
 /// Return at most `maximum` Unicode scalar values without slicing through a
 /// multi-byte UTF-8 character.
@@ -310,7 +312,8 @@ pub fn run() {
         .manage(state)
         .manage(config_manager)
         .manage(shutdown)
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
             commands::telemetry::telemetry_establish,
             commands::telemetry::telemetry_start,
             commands::telemetry::telemetry_select,
@@ -1003,6 +1006,15 @@ pub fn run() {
             commands::pane_activity::update_notification_preferences,
             commands::pane_activity::get_notification_preferences,
             commands::pane_activity::get_pane_foreground_agent,
+            commands::attention::attention_get_state,
+            commands::attention::attention_set_enabled,
+            commands::attention::attention_publish,
+            commands::attention::attention_source_sequence,
+            commands::attention::attention_visit,
+            commands::attention::attention_dismiss,
+            commands::attention::attention_activate,
+            commands::attention::attention_set_expanded,
+            commands::attention::attention_forget_tab,
             commands::browser::create_browser_window,
             commands::browser::close_browser_window,
             commands::browser::list_browser_windows,
@@ -1040,11 +1052,30 @@ pub fn run() {
             kanban::kanban_stop,
             kanban::kanban_retry,
             kanban::kanban_approve,
-        ])
+            ];
+            move |invoke: tauri::ipc::Invoke| {
+                if !attention::access::allows_custom_command(
+                    invoke.message.webview_ref().label(),
+                    invoke.message.command(),
+                ) {
+                    invoke.resolver.reject("Command is not available to the attention window");
+                    return true;
+                }
+                handler(invoke)
+            }
+        })
         .setup(|app| {
             // Set the Dock icon at runtime so the TerminAI icon shows in dev too
             // (bundle.icon only applies to a built .app). No-op off macOS.
             crate::macos_icon::set_dock_icon();
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::attention::presentation::restore(&handle).await.is_err() {
+                        let _ = handle.emit_to("main", "attention://error", "Unable to restore the attention companion. Open Settings to retry.");
+                    }
+                });
+            }
 
             if let Ok(resource_dir) = app.path().resource_dir() {
                 let bundled_agents_dir = resource_dir.join("bundled-agents");
@@ -1067,7 +1098,7 @@ pub fn run() {
             tracing::info!(url = %gateway_url, "terminal-agent gateway listening");
 
             // Build and set menu for the main window
-            use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+            use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
             use tauri::Manager;
 
             let app_name = &app.package_info().name;
@@ -1086,6 +1117,13 @@ pub fn run() {
             let view_diff = MenuItem::with_id(app, "view_diff", "Show Diff", true, Some("CmdOrCtrl+3"))?;
             let reopen_closed_tab = MenuItem::with_id(app, "reopen_closed_tab", "Reopen Closed Tab", true, Some("CmdOrCtrl+Shift+O"))?;
             let reopen_closed_pick = MenuItem::with_id(app, "reopen_closed_pick", "Recently Closed…", true, None::<&str>)?;
+            let attention_enabled = CheckMenuItem::with_id(
+                app, "attention_enabled", "Desktop Attention Companion", true,
+                app.state::<AppState>().attention.is_enabled(), None::<&str>,
+            )?;
+            let attention_show = MenuItem::with_id(
+                app, "attention_show", "Show Attention Panel", true, None::<&str>,
+            )?;
             let view_menu = Submenu::with_items(
                 app,
                 "View",
@@ -1097,6 +1135,9 @@ pub fn run() {
                     &PredefinedMenuItem::separator(app)?,
                     &reopen_closed_tab,
                     &reopen_closed_pick,
+                    &PredefinedMenuItem::separator(app)?,
+                    &attention_enabled,
+                    &attention_show,
                 ],
             )?;
 
@@ -1378,9 +1419,34 @@ pub fn run() {
             app.set_menu(menu)?;
 
             // Handle menu events
-            app.on_menu_event(|app_handle, event| {
+            app.on_menu_event(move |app_handle, event| {
                 use tauri::Emitter;
-                let window = match app_handle.webview_windows().values().next() {
+                if event.id().as_ref() == "attention_enabled" {
+                    let desired = attention_enabled.is_checked().unwrap_or(false);
+                    let item = attention_enabled.clone();
+                    let _ = item.set_enabled(false);
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if crate::attention::presentation::set_enabled(&handle, desired).await.is_err() {
+                            let _ = handle.emit_to("main", "attention://error", "Unable to change the attention companion. Open Settings to retry.");
+                        }
+                        let actual = handle.state::<AppState>().attention.is_enabled();
+                        let _ = item.set_checked(actual);
+                        let _ = item.set_enabled(true);
+                    });
+                    return;
+                }
+                if event.id().as_ref() == "attention_show" {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if crate::attention::presentation::show_for_keyboard(&handle).await.is_err() {
+                            let _ = handle.emit_to("main", "attention://error", "Enable the desktop attention companion in Settings first.");
+                        }
+                    });
+                    return;
+                }
+                // Main-owned actions must not be routed to the new secondary attention view.
+                let window = match app_handle.get_webview_window("main") {
                     Some(w) => w.clone(),
                     None => return,
                 };
@@ -1540,6 +1606,14 @@ pub fn run() {
                                 Ok(outcome) => tracing::info!(?outcome, "codex notify hook"),
                                 Err(e) => tracing::error!(error = %e, "failed to wire codex notify hook"),
                             }
+                            {
+                                let state = app_handle.state::<AppState>();
+                                *state.agent_hook_connection.lock() = Some(crate::browser::control_server::BrowserControlInfo {
+                                    port: info.port,
+                                    token: info.token.clone(),
+                                });
+                            }
+                            crate::attention::presentation::refresh_hook_assets(&app_handle);
                         }
                         Err(e) => tracing::error!(error = %e, "failed to start browser control server"),
                     }
@@ -1902,6 +1976,14 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::Exit => {
+                // End collection without changing the persisted opt-in preference.
+                app_handle.state::<AppState>().attention.set_enabled(false);
+                crate::attention::monitor::clear_streams(&app_handle.state::<AppState>());
+                crate::commands::attention::clear_subscription(app_handle);
+                #[cfg(target_os = "macos")]
+                let _ = crate::attention::macos::destroy();
+                #[cfg(target_os = "windows")]
+                let _ = crate::attention::windows::destroy(app_handle);
                 if let Ok(runtime) = &app_handle.state::<commands::AppState>().courses {
                     if !runtime.shutdown_workspace() {
                         tracing::warn!("courses: shutdown deadline reached; startup will reconcile interrupted work");

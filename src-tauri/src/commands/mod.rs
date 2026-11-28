@@ -1,7 +1,9 @@
 pub mod agent_catalog;
 pub mod ai;
 pub mod appearance;
+pub mod attention;
 pub mod browser;
+pub(crate) mod chat_cancellation;
 pub mod copilot_canvas;
 pub mod courses;
 pub mod dap;
@@ -388,9 +390,8 @@ pub struct AppState {
     /// When an approved shell command is injected we wait for the next matching CommandEnd.
     pub block_end_waiters:
         Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<(String, Option<i32>)>>>>>,
-    /// Per-tab cancellation flags. When set, the agent loop aborts after the
-    /// current inflight step. Also used to short-circuit pending approvals.
-    pub cancel_flags: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    /// Exact-run cancellation with a latest-run alias for legacy tab-only callers.
+    pub(crate) cancel_flags: chat_cancellation::Flags,
     /// FTP server lifecycle + event pipeline.
     pub ftp: Arc<ftp::FtpService>,
     /// TFTP server lifecycle + event pipeline.
@@ -450,6 +451,12 @@ pub struct AppState {
     /// Monitors command execution, output volume, and errors to surface
     /// smart notifications and provide rich context to AI agents.
     pub pane_manager: Arc<crate::pane_context::PaneContextManager>,
+    /// Opt-in desktop attention; independent of legacy focus-cleared notifications.
+    pub attention: Arc<crate::attention::AttentionManager>,
+    pub(crate) attention_streams: Mutex<crate::attention::monitor::DeviceStreams>,
+    pub(crate) attention_subscription: Mutex<Option<attention::AttentionSubscription>>,
+    pub(crate) agent_hook_connection:
+        Mutex<Option<crate::browser::control_server::BrowserControlInfo>>,
     /// Phase 3 — open popup browser windows registry.
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     /// Zed Mode Phase 2 — authoritative cross-webview editor buffers.
@@ -507,6 +514,16 @@ impl AppState {
             .map_err(|error| format!("Course runtime unavailable: {error:#}"));
         if let Err(error) = &courses {
             tracing::warn!(%error, "courses: this instance cannot own course work");
+        }
+        let attention = Arc::new(crate::attention::AttentionManager::new());
+        match self::attention::read_enabled_preference(&db_arc.lock()) {
+            Ok(true) => {
+                attention.set_enabled(true);
+            }
+            Ok(false) => {}
+            Err(_) => {
+                tracing::warn!("Attention preference unavailable; companion remains disabled")
+            }
         }
         let telemetry = telemetry::create_service(
             db_arc.clone(),
@@ -634,6 +651,10 @@ impl AppState {
             terminal_logging: Arc::new(crate::terminal_logging::TerminalLogManager::default()),
             troubleshoot: Arc::new(crate::troubleshoot::state::TroubleshootState::new()),
             pane_manager,
+            attention,
+            attention_streams: Mutex::new(crate::attention::monitor::DeviceStreams::default()),
+            attention_subscription: Mutex::new(None),
+            agent_hook_connection: Mutex::new(None),
             browser_manager,
             editor_buffer_manager,
             editor_window_manager,
@@ -954,6 +975,10 @@ pub async fn pty_spawn(
     let event_ptys = state.ptys.clone();
     let spawn_gate = state.pty_spawn_lock.clone();
     let terminal_logging = state.terminal_logging.clone();
+    let attention_source = crate::attention::AttentionSource::Terminal {
+        backend_pty_id: tab_id.clone(),
+        pty_generation: generation.clone(),
+    };
     let output_drain = Arc::new(PtyOutputDrain::new());
     state
         .pty_output_drains
@@ -987,6 +1012,31 @@ pub async fn pty_spawn(
             terminal_agent.on_pty_event(&emit_tab_id, &ev);
             if let PtyEvent::Output { bytes } = &ev {
                 terminal_logging.output(&emit_tab_id, &generation, bytes);
+            }
+            {
+                // Existing generation guard is held; no PTY-map lock crosses monitor ingress.
+                let attention_state = pane_ctx_app.state::<AppState>();
+                match &ev {
+                    PtyEvent::Output { bytes } => crate::attention::monitor::on_output(
+                        &pane_ctx_app,
+                        &attention_state,
+                        &attention_source,
+                        bytes,
+                    ),
+                    PtyEvent::CommandStart { .. }
+                    | PtyEvent::CommandEnd { .. }
+                    | PtyEvent::Cwd { .. } => crate::attention::monitor::reset_source(
+                        &pane_ctx_app,
+                        &attention_state,
+                        &attention_source,
+                    ),
+                    PtyEvent::Exit { .. } => crate::attention::monitor::close_source(
+                        &pane_ctx_app,
+                        &attention_state,
+                        &attention_source,
+                    ),
+                    _ => {}
+                }
             }
             // Forward PTY events to PaneContextManager for Phase 2 tracking.
             // NOTE: Using tab_id as pane_id temporarily until pane mapping is added.
@@ -1384,15 +1434,26 @@ pub fn pty_write(state: State<'_, AppState>, tab_id: String, data: Vec<u8>) -> R
     state
         .terminal_agent
         .revoke_for_pty(&validated_tab_id, "user takeover");
-    state
-        .terminal_agent
-        .cancel_saved_ssh_launch_and_write(&validated_tab_id, || {
-            let ptys = state.ptys.lock();
-            let h = ptys
-                .get(&validated_tab_id)
-                .ok_or_else(|| "tab not found".to_string())?;
-            h.write(&data).map_err(|e| e.to_string())
-        })
+    let generation =
+        state
+            .terminal_agent
+            .cancel_saved_ssh_launch_and_write(&validated_tab_id, || {
+                let ptys = state.ptys.lock();
+                let h = ptys
+                    .get(&validated_tab_id)
+                    .ok_or_else(|| "tab not found".to_string())?;
+                h.write(&data).map_err(|e| e.to_string())?;
+                Ok::<_, String>(h.generation().to_owned())
+            })?;
+    crate::attention::monitor::note_successful_input(
+        &state,
+        &crate::attention::AttentionSource::Terminal {
+            backend_pty_id: validated_tab_id,
+            pty_generation: generation,
+        },
+        &data,
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -1568,7 +1629,11 @@ pub fn terminal_log_status(
 }
 
 #[tauri::command]
-pub async fn pty_kill(state: State<'_, AppState>, tab_id: String) -> Result<(), String> {
+pub async fn pty_kill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
     let validated_tab_id = validation::validate_tab_id(&tab_id).map_err(|e| e.to_string())?;
     let (generation, drain) = {
         let _spawn_guard = state.pty_spawn_lock.lock().await;
@@ -1634,7 +1699,7 @@ pub async fn pty_kill(state: State<'_, AppState>, tab_id: String) -> Result<(), 
     stop_terminal_log_after_output(
         state.terminal_logging.clone(),
         validated_tab_id.clone(),
-        generation,
+        generation.clone(),
         drain.clone(),
     )
     .await?;
@@ -1645,6 +1710,14 @@ pub async fn pty_kill(state: State<'_, AppState>, tab_id: String) -> Result<(), 
         .terminal_agent
         .clear_saved_ssh_binding(&validated_tab_id);
     state.terminal_agent.clear_managed_ssh(&validated_tab_id);
+    crate::attention::monitor::close_source(
+        &app,
+        &state,
+        &crate::attention::AttentionSource::Terminal {
+            backend_pty_id: validated_tab_id.clone(),
+            pty_generation: generation,
+        },
+    );
     let db = state.db.lock();
     session::close_tab(&db, &validated_tab_id).map_err(|e| e.to_string())
 }
@@ -3036,6 +3109,20 @@ fn extract_mention_override(message: &str) -> (Option<String>, String) {
     (Some(name), rest)
 }
 
+/// General chat observes the same run flag before forwarding each provider token.
+pub(crate) fn forward_general_token(
+    cancelled: &std::sync::atomic::AtomicBool,
+    on_event: &Channel<AgentChatEvent>,
+    text: String,
+) -> anyhow::Result<()> {
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(anyhow::anyhow!("agent turn cancelled"));
+    }
+    on_event
+        .send(AgentChatEvent::Token { text })
+        .map_err(|e| anyhow::anyhow!("send token: {e}"))
+}
+
 /// Stream a chat turn for the given tab.
 ///
 /// Plan 12 Phase 5 — `vendor` and `platform` are the active tab's
@@ -3055,7 +3142,14 @@ pub async fn agent_chat_stream(
     vendor: Option<String>,
     platform: Option<String>,
     user_tags: Option<Vec<String>>,
+    run_id: Option<String>,
 ) -> Result<(), String> {
+    let _cancel_registration = chat_cancellation::Registration::register(
+        state.cancel_flags.clone(),
+        &tab_id,
+        run_id.as_deref(),
+    )?;
+    let cancel_flag = _cancel_registration.flag();
     // 1. Check for @agent-name mention override (single-message routing).
     let (mention_override, cleaned_msg) = extract_mention_override(&message);
 
@@ -3116,6 +3210,10 @@ pub async fn agent_chat_stream(
     // For "general" (no agent), keep the simple token-only streaming path.
     // For agent-routed chat, use the full event stream so we can surface tool calls.
     if resolved_agent.is_none() {
+        if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = on_event.send(AgentChatEvent::Done);
+            return Ok(());
+        }
         // Prepend the system-prefix message (if any) so the sidecar's
         // chat.stream sees the retrieved context as authoritative
         // grounding for the answer it streams back.
@@ -3130,14 +3228,17 @@ pub async fn agent_chat_stream(
             "profile": "default",
         });
         let on_event_clone = on_event.clone();
+        let stream_cancel = cancel_flag.clone();
         let result = state
             .agent
             .call_stream("chat.stream", params, move |data| {
-                on_event_clone
-                    .send(AgentChatEvent::Token { text: data })
-                    .map_err(|e| anyhow::anyhow!("send token: {e}"))
+                forward_general_token(&stream_cancel, &on_event_clone, data)
             })
             .await;
+        if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = on_event.send(AgentChatEvent::Done);
+            return Ok(());
+        }
         return match result {
             Ok(_) => {
                 let _ = on_event.send(AgentChatEvent::Done);
@@ -3175,15 +3276,7 @@ pub async fn agent_chat_stream(
         "content": cleaned_msg,
     }));
 
-    // Register (or refresh) the cancel flag for this tab. Anyone with the Arc can
-    // set it to true; the loop polls it between steps.
-    let cancel_flag: Arc<std::sync::atomic::AtomicBool> = {
-        let mut map = state.cancel_flags.lock();
-        // Reset any stale flag from a previous turn on this tab.
-        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        map.insert(tab_id.clone(), flag.clone());
-        flag
-    };
+    // The registration above owns this run's flag through every early-return path.
     let check_cancel = |where_: &str, on_event: &Channel<AgentChatEvent>| -> bool {
         if cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
             tracing::info!(where_ = %where_, "agent turn cancelled");
@@ -3445,11 +3538,16 @@ pub fn agent_approve_tool(
 /// Cancel any in-flight agent turn on the given tab. Sets the per-tab cancel flag
 /// (which the agent loop polls between turns + during approval waits).
 #[tauri::command]
-pub fn agent_chat_cancel(state: State<'_, AppState>, tab_id: String) -> Result<(), String> {
+pub fn agent_chat_cancel(
+    state: State<'_, AppState>,
+    tab_id: String,
+    run_id: Option<String>,
+) -> Result<(), String> {
     let validated = validation::validate_tab_id(&tab_id).map_err(|e| e.to_string())?;
-    tracing::info!(tab_id = %validated, "agent_chat_cancel requested");
-    if let Some(flag) = state.cancel_flags.lock().get(&validated) {
-        flag.store(true, std::sync::atomic::Ordering::Release);
+    let found =
+        chat_cancellation::request_cancel(&state.cancel_flags, &validated, run_id.as_deref())?;
+    if run_id.is_some() && !found {
+        return Err("Agent run is no longer active".into());
     }
     Ok(())
 }

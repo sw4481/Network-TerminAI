@@ -5,9 +5,10 @@ import '@testing-library/jest-dom/vitest';
 // won't override a real DOM impl if the runtime ever provides one.
 
 // jsdom has no layout scrolling; native viewport behavior is checked separately.
-if (typeof HTMLElement.prototype.scrollIntoView !== "function") {
+if (typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.scrollIntoView !== "function") {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
+    writable: true,
     value() {},
   });
 }

@@ -4,11 +4,13 @@ import { emit } from "@tauri-apps/api/event";
 import { Terminal } from "./Terminal";
 import { listTabs, ptyKill, tabScrollback, terminalDetachedWindowClose } from "../lib/tauri";
 import type { Tab } from "../lib/types";
+import { cancelAttentionNavigation, focusDetachedAttentionSource, type AttentionActivation } from "../features/attention/navigation";
 
 export function DetachedTerminalWindow() {
   const tabId = new URLSearchParams(window.location.search).get("tab_id");
   const [tab, setTab] = useState<Tab | null>(null);
   const [replayBytes, setReplayBytes] = useState<number[]>([]);
+  const [readyPtyId, setReadyPtyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const closingRef = useRef(false);
   const returningRef = useRef(false);
@@ -31,6 +33,7 @@ export function DetachedTerminalWindow() {
   const close = useCallback(async () => {
     if (closingRef.current || returningRef.current || !tabId) return;
     closingRef.current = true;
+    cancelAttentionNavigation();
     try {
       await ptyKill(tabId);
       await terminalDetachedWindowClose(getCurrentWindow().label);
@@ -43,6 +46,7 @@ export function DetachedTerminalWindow() {
   const popIn = useCallback(async () => {
     if (closingRef.current || returningRef.current || !tabId) return;
     returningRef.current = true;
+    cancelAttentionNavigation();
     try {
       await emit("terminal-pop-in", { tabId });
       await terminalDetachedWindowClose(getCurrentWindow().label);
@@ -51,6 +55,23 @@ export function DetachedTerminalWindow() {
       setError(String(popInError));
     }
   }, [tabId]);
+
+  useEffect(() => {
+    if (!tabId) return;
+    let disposed = false;
+    const stops: (() => void)[] = [];
+    const own = (stop: () => void) => { if (disposed) stop(); else stops.push(stop); };
+    const currentWindow = getCurrentWindow();
+    void currentWindow.listen<AttentionActivation>("attention://activate", ({ payload }) => {
+      if (!disposed && !closingRef.current && !returningRef.current) {
+        void focusDetachedAttentionSource(payload, tabId);
+      }
+    }).then(own).catch(() => console.warn("Attention activation listener unavailable"));
+    void currentWindow.listen<{ tab_id: string }>("attention://return-to-main", ({ payload }) => {
+      if (!disposed && payload.tab_id === tabId) void popIn();
+    }).then(own).catch(() => console.warn("Attention return listener unavailable"));
+    return () => { disposed = true; cancelAttentionNavigation(); stops.forEach(stop => stop()); };
+  }, [popIn, tabId]);
 
   useEffect(() => {
     let disposed = false;
@@ -81,7 +102,7 @@ export function DetachedTerminalWindow() {
   }
 
   return (
-    <main style={{ width: "100vw", height: "100vh", display: "flex" }}>
+    <main data-attention-pty={readyPtyId ?? undefined} style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <Terminal
         terminalId={tab.id}
         shell={tab.shell_cmd}
@@ -89,6 +110,7 @@ export function DetachedTerminalWindow() {
         attach
         replayBytes={replayBytes}
         skipTabRegistration
+        onRegistered={setReadyPtyId}
       />
       <button
         type="button"

@@ -1,62 +1,56 @@
-import "@xterm/xterm/css/xterm.css";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { ClipboardAddon } from "@xterm/addon-clipboard";
-import { SearchAddon } from "@xterm/addon-search";
 import ReactDOM from "react-dom/client";
-import App from "./App";
-import { DetachedEditorWindow } from "./components/editor/DetachedEditorWindow";
-import { DetachedTerminalWindow } from "./components/DetachedTerminalWindow";
-import { ZedModeProvider } from "./components/editor/ZedModeProvider";
-import "./components/editor/zed-mode.css";
-import {
-  AppearanceProvider,
-  applyMirroredThemeBeforeRender,
-} from "./theme/AppearanceProvider";
-
-// Restore the tiny theme-id mirror before rendering. The
-// provider reconciles this first-paint hint against app_flags after mounting.
-applyMirroredThemeBeforeRender();
-
-Object.assign(window, {
-  Terminal,
-  FitAddon: { FitAddon },
-  WebLinksAddon: { WebLinksAddon },
-  ClipboardAddon: { ClipboardAddon },
-  SearchAddon: { SearchAddon },
-});
 
 async function init() {
-  const detachedEditor =
-    new URLSearchParams(window.location.search).get("view") ===
-    "editor-detached";
-  const detachedTerminal =
-    new URLSearchParams(window.location.search).get("view") ===
-    "terminal-detached";
-
-  if (!detachedEditor) {
-    console.log("xterm loaded locally");
-  }
   const root = document.getElementById("root");
-  if (!root) {
-    console.error("Root element not found");
+  if (!root) throw new Error("Root element not found");
+  const view = new URLSearchParams(window.location.search).get("view");
+
+  // The low-trust island must not evaluate App, terminal registries or providers.
+  if (view === "attention") {
+    const { AttentionWindow } = await import("./features/attention/AttentionWindow");
+    ReactDOM.createRoot(root).render(<AttentionWindow />);
     return;
   }
+
+  const [
+    { Terminal }, { FitAddon }, { WebLinksAddon }, { ClipboardAddon }, { SearchAddon },
+    { default: App }, { DetachedEditorWindow }, { DetachedTerminalWindow },
+    { ZedModeProvider }, { AppearanceProvider, applyMirroredThemeBeforeRender },
+  ] = await Promise.all([
+    import("@xterm/xterm"),
+    import("@xterm/addon-fit"),
+    import("@xterm/addon-web-links"),
+    import("@xterm/addon-clipboard"),
+    import("@xterm/addon-search"),
+    import("./App"),
+    import("./components/editor/DetachedEditorWindow"),
+    import("./components/DetachedTerminalWindow"),
+    import("./components/editor/ZedModeProvider"),
+    import("./theme/AppearanceProvider"),
+    import("@xterm/xterm/css/xterm.css"),
+    import("./components/editor/zed-mode.css"),
+  ]);
+  applyMirroredThemeBeforeRender();
+  Object.assign(window, {
+    Terminal, FitAddon: { FitAddon }, WebLinksAddon: { WebLinksAddon },
+    ClipboardAddon: { ClipboardAddon }, SearchAddon: { SearchAddon },
+  });
 
   ReactDOM.createRoot(root).render(
     <AppearanceProvider>
       <ZedModeProvider>
-        {detachedEditor ? (
-          <DetachedEditorWindow />
-        ) : detachedTerminal ? (
-          <DetachedTerminalWindow />
-        ) : (
-          <App />
-        )}
+        {view === "editor-detached" ? <DetachedEditorWindow />
+          : view === "terminal-detached" ? <DetachedTerminalWindow /> : <App />}
       </ZedModeProvider>
     </AppearanceProvider>,
   );
 }
 
-init();
+void init().catch((error) => {
+  console.error("Window startup failed", error);
+  const root = document.getElementById("root");
+  if (root) {
+    root.setAttribute("role", "alert");
+    root.textContent = "Unable to start this window. Restart TerminAI to retry.";
+  }
+});

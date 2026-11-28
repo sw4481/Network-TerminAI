@@ -1077,9 +1077,9 @@ export const agentApproveTool = (opts: {
     editedPayload: opts.editedPayload ?? null,
   });
 
-/** Cancel any in-flight agent turn on the given tab. */
-export const agentChatCancel = (tabId: string) =>
-  invoke<void>("agent_chat_cancel", { tabId });
+/** Cancel the captured run; omitted runId retains legacy latest-tab behavior. */
+export const agentChatCancel = (tabId: string, runId?: string) =>
+  invoke<void>("agent_chat_cancel", { tabId, runId: runId ?? null });
 
 /**
  * Stream AI chat responses.
@@ -1110,6 +1110,7 @@ export const agentChatCancel = (tabId: string) =>
  */
 export async function agentChatStream(opts: {
   tabId: string;
+  runId?: string;
   message: string;
   onEvent: (e: AgentChatEvent) => void;
   /** Plan 12 Phase 5 — active tab vendor (e.g. "cisco"). Pass with
@@ -1125,6 +1126,7 @@ export async function agentChatStream(opts: {
   channel.onmessage = opts.onEvent;
   return invoke<void>("agent_chat_stream", {
     tabId: opts.tabId,
+    runId: opts.runId ?? null,
     message: opts.message,
     onEvent: channel,
     vendor: opts.vendor ?? null,
@@ -1281,6 +1283,7 @@ export type ReactEvent =
   | { type: "final"; response: string }
   | DiagramEvent
   | { type: "error"; message: string }
+  | { type: "transport_error"; message: string }
   | { type: "continuation_available"; thread_id: string; reason: "step_limit" }
   | {
       type: "iac_approval_request";

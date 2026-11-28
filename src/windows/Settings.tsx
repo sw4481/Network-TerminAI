@@ -16,6 +16,7 @@ import { AgentComputersSettingsTab } from "../components/settings/AgentComputers
 import StealthwatchSettingsTab from "../components/settings/StealthwatchSettingsTab";
 import IseSettingsTab from "../components/settings/IseSettingsTab";
 import { ApiCatalogUpdateControl } from "../components/settings/ApiCatalogUpdateControl";
+import { AttentionPreference } from "../features/attention/AttentionPreference";
 
 const CISCO_API_PAGES = [
   ["stealthwatch", "stealthwatch", "Stealthwatch"], ["ise", "ise", "ISE"], ["cml", "cml", "CML"],
@@ -782,6 +783,10 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
               Off keeps the current completed-response behavior. The preference is
               saved on this computer.
             </small>
+
+            <hr style={{ border: "none", borderTop: "1px solid var(--border-default)", margin: "28px 0 20px" }} />
+
+            <AttentionPreference />
 
             <hr style={{ border: "none", borderTop: "1px solid var(--border-default)", margin: "28px 0 20px" }} />
 

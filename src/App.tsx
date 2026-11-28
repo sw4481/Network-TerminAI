@@ -80,6 +80,8 @@ import { normalizeTerminalPlatform } from "./lib/terminalClipboard";
 import { useSshPasswordStore } from "./state/sshPasswordStore";
 import { useTerminalConnectionStore } from "./state/terminalConnectionStore";
 import { AgentNotifier } from "./lib/agentNotifications";
+import { installMainAttention } from "./features/attention/mainIntegration";
+import { getAttentionSnapshot } from "./features/attention/attention";
 import { defaultShell } from "./lib/defaultShell";
 import "./App.css";
 
@@ -153,6 +155,7 @@ export default function App() {
   // Inline banner shown after a deep-link share import. Auto-dismissed
   // after a short delay; deliberately not a generic toast framework.
   const [sharedImportNotice, setSharedImportNotice] = useState<string | null>(null);
+  const [attentionError, setAttentionError] = useState<string | null>(null);
   // Recently-closed tab picker (View ▸ Recently Closed / menu:reopen_closed_pick).
   const [recentlyClosedOpen, setRecentlyClosedOpen] = useState(false);
   const { tabs, activeTabId, addTab } = useTabs();
@@ -169,6 +172,23 @@ export default function App() {
       if (state.activeTabId !== previous.activeTabId) owner.request++;
     });
     return () => { owner.mounted = false; owner.request++; unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let stop: (() => void) | undefined;
+    void installMainAttention(() => {
+      setAgentPanelOpen(true);
+      setCanvasPane("chat");
+    }, setAttentionError, controller.signal).then(dispose => {
+      stop = dispose;
+      if (controller.signal.aborted) dispose();
+    }).catch(() => {
+      // Optional, default-off bootstrap must not interrupt the primary workspace.
+      // Requested enable/restore failures still have their dedicated error feedback.
+      if (!controller.signal.aborted) console.warn("Attention bootstrap unavailable; open Settings to retry.");
+    });
+    return () => { controller.abort(); stop?.(); };
   }, []);
 
   // Persist the live session (tabs + scrollback) on a debounce.
@@ -1049,6 +1069,11 @@ export default function App() {
   useEffect(() => {
     const notifier = new AgentNotifier({
       notify: (paneId, title, body) => {
+        const attention = getAttentionSnapshot();
+        const session = usePaneActivityStore.getState().getAgentSession(paneId);
+        const knownAgent = session?.agentType?.startsWith('claude') || session?.agentType === 'codex';
+        if (attention?.enabled && knownAgent && attention.notices.some(notice =>
+          notice.source.kind === 'terminal' && notice.source.backend_pty_id === paneId)) return;
         if (!('Notification' in window) || Notification.permission !== 'granted') return;
         const n = new Notification(title, { body, tag: `pane-${paneId}` });
         n.onclick = () => {
@@ -1712,18 +1737,18 @@ export default function App() {
           </ErrorBoundary>
         </div>
       </div>
-      {sharedImportNotice && (
+      {(attentionError || sharedImportNotice) && (
         <div
           className="shared-import-banner"
-          role="status"
+          role={attentionError ? "alert" : "status"}
           aria-live="polite"
         >
-          <span>{sharedImportNotice}</span>
+          <span>{attentionError || sharedImportNotice}</span>
           <button
             type="button"
             className="shared-import-banner-close"
             aria-label="Dismiss"
-            onClick={() => setSharedImportNotice(null)}
+            onClick={() => attentionError ? setAttentionError(null) : setSharedImportNotice(null)}
           >
             ×
           </button>

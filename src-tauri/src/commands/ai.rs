@@ -466,6 +466,10 @@ pub enum ReactEvent {
     Error {
         message: String,
     },
+    /// RPC/invocation rejection is not proof that a paused engine checkpoint ended.
+    TransportError {
+        message: String,
+    },
     /// Presentation-only rejection; no persisted sequence or execution failure.
     CanvasLimitation {
         limitation: String,
@@ -1065,7 +1069,7 @@ pub async fn agent_react_run(
         }
         Err(e) => {
             tracing::error!(error = %e, "agent_react_run failed");
-            let _ = on_event.send(ReactEvent::Error {
+            let _ = on_event.send(ReactEvent::TransportError {
                 message: e.to_string(),
             });
             Err(e.to_string())
@@ -1609,7 +1613,7 @@ pub async fn agent_react_code_run(
         }
         Err(e) => {
             tracing::error!(error = %e, "agent_react_code_run failed");
-            let _ = on_event.send(ReactEvent::Error {
+            let _ = on_event.send(ReactEvent::TransportError {
                 message: e.to_string(),
             });
             Err(e.to_string())
@@ -1921,7 +1925,7 @@ pub async fn agent_react_resume(
         }
         Err(e) => {
             tracing::error!(error = %e, "agent_react_resume failed");
-            let _ = on_event.send(ReactEvent::Error {
+            let _ = on_event.send(ReactEvent::TransportError {
                 message: e.to_string(),
             });
             Err(e.to_string())

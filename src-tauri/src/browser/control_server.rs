@@ -229,7 +229,31 @@ async fn h_agent_status(
         .pane_manager
         .set_agent_status(&pane_id, agent_type, status);
 
-    // Push the updated activity so the indicator reacts in real time.
+    // Companion validation is independent: malformed/stale metadata must never
+    // break the established pane-activity route.
+    if let Some(value) = body.get("companion") {
+        if let Ok(payload) =
+            serde_json::from_value::<crate::attention::terminal::HookPayload>(value.clone())
+        {
+            use crate::attention::terminal::{handle_agent_hook, AgentHook, AgentHookEvent};
+            let valid_agent = match payload.event {
+                AgentHookEvent::CodexTurnComplete => agent_type == "codex",
+                _ => agent_type == "claude-code",
+            };
+            if valid_agent {
+                let hook = AgentHook {
+                    backend_pty_id: pane_id.clone(),
+                    payload,
+                };
+                if let Ok(Some(snapshot)) = handle_agent_hook(&app_state, &hook) {
+                    crate::commands::attention::broadcast_snapshot(&ctx.app, &snapshot);
+                }
+            }
+        }
+    }
+
+    // Enqueue confirmed companion coverage first; legacy OS notifications can
+    // then abstain only when that exact pane already has a qualifying notice.
     if let Some(activity) = app_state.pane_manager.get_activity(&pane_id) {
         let _ = ctx.app.emit("pane_activity_updated", &activity);
     }

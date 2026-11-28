@@ -147,6 +147,21 @@ impl Default for TerminalAgentManager {
 }
 
 impl TerminalAgentManager {
+    /// Cheap metadata prefilter only, NOT proof of live foreground identity or generation.
+    pub fn has_saved_ssh_metadata(&self, backend_pty_id: &str) -> bool {
+        if self.saved_ssh_bindings.lock().contains_key(backend_pty_id) {
+            return true;
+        }
+        self.managed_ssh_bindings
+            .lock()
+            .get(backend_pty_id)
+            .is_some_and(|binding| binding.authenticated && binding.pending_nonce.is_none())
+    }
+
+    pub fn capture_active(&self, backend_pty_id: &str) -> bool {
+        self.captures.lock().contains_key(backend_pty_id)
+    }
+
     pub fn issue(
         &self,
         agent_id: &str,
@@ -972,6 +987,10 @@ fn tier_rank(tier: Tier) -> u8 {
         Tier::T3 => 3,
     }
 }
+
+#[cfg(test)]
+#[path = "attention_metadata_tests.rs"]
+mod attention_metadata_tests;
 
 #[cfg(test)]
 mod capture_tests {

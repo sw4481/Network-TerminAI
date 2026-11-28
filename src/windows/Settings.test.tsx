@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// The optional attention leaf has its own real-component/backend-contract tests.
+vi.mock("../features/attention/AttentionPreference", () => ({ AttentionPreference: () => null }));
+
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/tauri")>(),
   ...Object.fromEntries([

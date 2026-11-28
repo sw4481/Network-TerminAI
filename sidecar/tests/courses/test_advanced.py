@@ -7,6 +7,17 @@ from pathlib import Path
 import subprocess
 import sys
 
+try:
+    import pytest
+except ModuleNotFoundError as error:
+    if error.name != "pytest":
+        raise
+else:
+    pytestmark = pytest.mark.skipif(
+        "CCIE_COURSE_TEST_MODEL_DIR" not in os.environ,
+        reason="Optional advanced extraction acceptance requires courses extras and CCIE_COURSE_TEST_MODEL_DIR",
+    )
+
 SOURCE = Path(__file__).resolve().parents[2] / "src"
 COMMAND = [sys.executable, "-I", "-B", "-u", "-c",
            "import sys,runpy;sys.path.insert(0,sys.argv[1]);"

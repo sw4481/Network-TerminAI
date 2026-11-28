@@ -407,7 +407,9 @@ describe("AgentPanel", () => {
     await waitFor(() => expect(useCopilotCanvas.getState().workspaces["canvas-tab-1"].runs.slice(-1)[0]?.status).toBe("awaiting_approval"));
     await act(async () => { await useCopilotCanvas.getState().load("other-canvas"); });
     rerender(<AgentPanel tabId="other-canvas" canvasMode isOpen onToggle={() => {}} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(invokeMock.mock.calls.filter(([name]) => name === "agent_react_resume")).toHaveLength(0);
+    rerender(<AgentPanel tabId="canvas-tab-1" canvasMode isOpen onToggle={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Approve exact change" }));
     const resume = channelFor("agent_react_resume");
     let release!: () => void;
@@ -444,21 +446,35 @@ describe("AgentPanel", () => {
     expect(invokeMock.mock.calls.some(([name]) => name === "agent_react_code_run")).toBe(false);
   });
 
-  it.each(["error", "cancel"] as const)("records %s without completing partial text and ignores a late final", async (mode) => {
+  it.each(["error", "cancel"] as const)("preserves truthful Canvas outcomes after %s without treating unsupported Stop as cancellation", async (mode) => {
     const { user } = await openCanvas();
     let release!: () => void;
     const running = new Promise<void>(resolve => { release = resolve; });
     invokeMock.mockImplementation((command, args) => command === "agent_react_code_run" ? running : canvasInvoke(command, args));
     const channel = await sendCanvas(user);
     act(() => channel.onmessage({ type: "token", text: "Incomplete synthetic response" }));
-    if (mode === "cancel") await user.click(screen.getByRole("button", { name: /Stop/ }));
-    else act(() => channel.onmessage({ type: "error", message: "Synthetic network failure" }));
+    const request = invokeMock.mock.calls.find(([name]) => name === "agent_react_code_run")![1].canvas;
+    if (mode === "cancel") {
+      await user.click(screen.getByRole("button", { name: /Stop/ }));
+      expect(screen.getByText(/Cancellation is not supported/)).toBeInTheDocument();
+      expect(invokeMock.mock.calls.some(([name]) => name === "agent_chat_cancel")).toBe(false);
+      expect(useCopilotCanvas.getState().workspaces["canvas-tab-1"].runs.slice(-1)[0]).toMatchObject({ run_id: request.run_id, status: "collecting" });
+      expect(useChatStore.getState().streaming[chatKey("canvas-tab-1", "network-architect")]).toBe(true);
+      expect(invokeMock.mock.calls.filter(([name, args]) => name === "save_ai_message" && args.role === "assistant")).toHaveLength(0);
+      expect(useChatStore.getState().messages[chatKey("canvas-tab-1", "network-architect")].find(message => message.role === "assistant")?.canvasFinal?.response).toBe("");
+      act(() => channel.onmessage({ type: "final", response: "Live graph completed its own response" }));
+      await act(async () => { release(); await running; });
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("canvas_save_run", expect.objectContaining({ workspaceId: "canvas-tab-1", run: expect.objectContaining({ run_id: request.run_id, status: "completed" }) })));
+      expect(invokeMock).toHaveBeenCalledWith("save_ai_message", expect.objectContaining({ tabId: "canvas-tab-1", agentId: "network-architect", role: "assistant", content: "Live graph completed its own response" }));
+      expect(invokeMock.mock.calls.filter(([name, args]) => name === "canvas_save_run" && args.run.status === "cancelled")).toHaveLength(0);
+      return;
+    }
+    act(() => channel.onmessage({ type: "error", message: "Synthetic network failure" }));
     act(() => channel.onmessage({ type: "final", response: "Late final must not be saved" }));
     await act(async () => { release(); await running; });
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("canvas_save_run", expect.objectContaining({ run: expect.objectContaining({ status: mode === "cancel" ? "cancelled" : "failed" }) })));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("canvas_save_run", expect.objectContaining({ workspaceId: "canvas-tab-1", run: expect.objectContaining({ run_id: request.run_id, status: "failed" }) })));
     expect(invokeMock.mock.calls.filter(([name, args]) => name === "save_ai_message" && args.role === "assistant")).toHaveLength(0);
     expect(useChatStore.getState().messages[chatKey("canvas-tab-1", "network-architect")].find(message => message.role === "assistant")?.canvasFinal?.response).toBe("");
-    if (mode === "cancel") expect(invokeMock).toHaveBeenCalledWith("agent_chat_cancel", { tabId: "canvas-tab-1" });
   });
 
   it("does not let an older transport completion stop the newer turn in the same conversation", async () => {
@@ -612,9 +628,13 @@ describe("AgentPanel", () => {
     const channel = await sendCanvas(user);
     act(() => channel.onmessage(workflowApprovalEvent));
     rerender(<AgentPanel tabId="ordinary-other" isOpen onToggle={() => {}} />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    rerender(<AgentPanel tabId="canvas-tab-1" canvasMode isOpen onToggle={() => {}} />);
     invokeMock.mockImplementation((command, args) => command === "agent_react_resume" ? Promise.reject(new Error("Synthetic resume rejected")) : canvasInvoke(command, args));
     await user.click(screen.getByRole("button", { name: "Deny" }));
-    await waitFor(() => expect(useCopilotCanvas.getState().workspaces["canvas-tab-1"].runs.slice(-1)[0].status).toBe("failed"));
+    await waitFor(() => expect(useCopilotCanvas.getState().workspaces["canvas-tab-1"].runs.slice(-1)[0].status).toBe("awaiting_approval"));
+    expect(screen.getByRole("button", { name: "Approve exact change" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toBeDisabled();
     expect(useChatStore.getState().error[chatKey("canvas-tab-1", "network-architect")]).toContain("Synthetic resume rejected");
     expect(invokeMock.mock.calls.filter(([name, args]) => name === "save_ai_message" && args.role === "assistant")).toHaveLength(0);
   });

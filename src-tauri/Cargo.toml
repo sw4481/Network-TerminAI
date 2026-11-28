@@ -41,7 +41,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# GHSA-w28w-mhc8-qvjv: channel fetch must be scoped to the originating webview.
+tauri = { version = "2.11.6", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "=2.10.1"
 tauri-plugin-process = "2"

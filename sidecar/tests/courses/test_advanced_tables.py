@@ -11,6 +11,17 @@ from pathlib import Path
 import sys
 from xml.etree import ElementTree as ET
 
+try:
+    import pytest
+except ModuleNotFoundError as error:
+    if error.name != "pytest":
+        raise
+else:
+    pytestmark = pytest.mark.skipif(
+        "CCIE_COURSE_TEST_TABLE_MODEL_DIR" not in os.environ,
+        reason="Optional table extraction acceptance requires courses extras and CCIE_COURSE_TEST_TABLE_MODEL_DIR (plus CCIE_COURSE_TEST_MODEL_DIR for legacy checks)",
+    )
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_advanced import run_worker, trusted_models
 

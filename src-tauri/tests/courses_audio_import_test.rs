@@ -42,6 +42,22 @@ fn course(runtime: &CourseRuntime) -> String {
         .unwrap()
         .id
 }
+fn wav() -> Vec<u8> {
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&32036_u32.to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&16000_u32.to_le_bytes());
+    bytes.extend_from_slice(&32000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&32000_u32.to_le_bytes());
+    bytes.resize(32044, 0);
+    bytes
+}
 fn rows(ranges: &[(u64, u64)]) -> Vec<Value> {
     ranges.iter().enumerate().map(|(ordinal,(start,end))| json!({"ordinal":ordinal,"locator":{"kind":"time","start_ms":start,"end_ms":end},"status":"ready","text":"BGP"})).collect()
 }
@@ -66,7 +82,7 @@ async fn malformed_audio_rows_and_reports_never_attach_or_advance_revision() {
     let runtime = runtime(&dir.path().join("courses.db"));
     let id = course(&runtime);
     let path = dir.path().join("lecture.wav");
-    std::fs::write(&path, b"audio snapshot").unwrap();
+    std::fs::write(&path, wav()).unwrap();
     let good = rows(&[(0, 1000)]);
     let mut bad_count = report(&good);
     bad_count["sections"] = json!(2);
@@ -125,7 +141,7 @@ async fn cancelled_and_stale_audio_imports_do_not_attach() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = runtime(&dir.path().join("courses.db"));
     let path = dir.path().join("lecture.wav");
-    std::fs::write(&path, b"audio snapshot").unwrap();
+    std::fs::write(&path, wav()).unwrap();
     for cancel_import in [true, false] {
         let id = course(&runtime);
         let marker = dir.path().join(format!("ready-{cancel_import}"));
@@ -168,7 +184,7 @@ async fn cancelled_and_stale_audio_imports_do_not_attach() {
             error.to_string().contains(if cancel_import {
                 "cancelled"
             } else {
-                "stale course revision"
+                "course revision changed during source transcription"
             }),
             "{error:#}"
         );
@@ -177,7 +193,7 @@ async fn cancelled_and_stale_audio_imports_do_not_attach() {
     }
 }
 #[tokio::test]
-async fn video_rejects_before_opening_selected_path() {
+async fn video_without_trusted_decoder_rejects_before_opening_selected_path() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = runtime(&dir.path().join("courses.db"));
     let id = course(&runtime);
@@ -195,7 +211,9 @@ async fn video_rejects_before_opening_selected_path() {
         .await
         .unwrap_err();
     assert!(
-        error.to_string().contains("Video import is not supported"),
+        error
+            .to_string()
+            .contains("Trusted source decoder configuration is unavailable"),
         "{error:#}"
     );
     assert_eq!(runtime.store.get(&id).unwrap().revision, 1);
@@ -207,7 +225,7 @@ async fn fd_backed_audio_transcript_attaches_partial_timestamped_evidence() {
     let runtime = runtime(&db);
     let id = course(&runtime);
     let path = dir.path().join("lecture.wav");
-    std::fs::write(&path, b"snapshot of selected audio").unwrap();
+    std::fs::write(&path, wav()).unwrap();
     // Silence gaps need not be covered; repeated starts and decreasing ends are valid.
     let rows = rows(&[(0, 500), (0, 500), (100, 200), (900, 1000)]);
     let importer = CourseSources::new(runtime.clone(), worker(&rows, &report(&rows), ""));
@@ -228,7 +246,7 @@ async fn fd_backed_audio_transcript_attaches_partial_timestamped_evidence() {
         vec![SourceWarning::MachineTranscript]
     );
     assert_eq!(source.metadata.extractor_version, VERSION);
-    assert_eq!(source.metadata.bytes, 26);
+    assert_eq!(source.metadata.bytes, 32044);
     assert_eq!(
         runtime.store.list_sources(&id).unwrap(),
         vec![source.clone()]

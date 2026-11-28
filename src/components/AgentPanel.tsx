@@ -2,6 +2,8 @@ import { Fragment, useId, useState, useRef, useEffect, FormEvent, KeyboardEvent 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useChatStore, chatKey } from "../state/chatStore";
+import { createAttentionRun, type AttentionRun } from "../features/attention/attention";
+import { beginAttentionSelection, getAttentionSelectionRevision } from "../features/attention/navigation";
 import { useAgentsStore } from "../state/agentsStore";
 import { useCopilotCanvas } from "../state/copilotCanvasStore";
 import { CanvasContextBuilder, type CanvasRequest, type CanvasRun } from "../lib/copilotCanvas";
@@ -145,7 +147,28 @@ const PREPACKAGED_AGENT_IDS = new Set<string>([
   "fwrule",
 ]);
 
+// Approval slots belong to conversations, not whichever conversation is visible now.
+function useApprovalBucket<T extends { bucketKey: string }>(key: string | null) {
+  const [requests, setRequests] = useState<Record<string, T>>({});
+  return [key ? requests[key] ?? null : null, (value: T | null) => {
+    const owner = value?.bucketKey ?? key;
+    if (!owner) return;
+    setRequests(current => {
+      const next = { ...current };
+      if (value) next[owner] = value;
+      else delete next[owner];
+      return next;
+    });
+  }] as const;
+}
+
 type ReactCodeTurn = {
+  attention: AttentionRun;
+  execution?: "ordinary" | "unsupported";
+  acceptingContinuation?: boolean;
+  continuationAttempt?: boolean;
+  cancelling?: boolean;
+  toolCallId?: string;
   tabId: string;
   agentId: string | null;
   settled: boolean;
@@ -167,7 +190,6 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   const [dictationStatus, setDictationStatus] = useState("");
   const dictationTabRef = useRef(tabId);
   const [terminalAttachRequested, setTerminalAttachRequested] = useState(false);
-  const [terminalLeaseId, setTerminalLeaseId] = useState<string | null>(null);
   const [terminalPlan, setTerminalPlan] = useState<TerminalInvestigationPlan | null>(null);
   const [terminalActions, setTerminalActions] = useState<TerminalActionState[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -251,25 +273,25 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   // IaC Phase 2 — pending approval gate. When the agent pauses on a gated
   // iac_apply, the modal mounts with this request + the turn's bucket key so
   // resumed events land in the conversation that started them.
-  const [iacApproval, setIacApproval] = useState<
+  const [iacApproval, setIacApproval] = useApprovalBucket<
     {
       request: IaCApprovalRequest;
       threadId: string;
       bucketKey: string;
       streamOutput: boolean;
       turn?: ReactCodeTurn;
-    } | null
-  >(null);
-  const [zabbixApproval, setZabbixApproval] = useState<{request: ZabbixApprovalRequest; threadId: string; bucketKey: string; streamOutput: boolean; turn?: ReactCodeTurn} | null>(null);
-  const [workflowsApproval, setWorkflowsApproval] = useState<{ request: WorkflowsApprovalRequest; threadId: string; bucketKey: string; streamOutput: boolean; turn?: ReactCodeTurn } | null>(null);
-  const [terminalFixApproval, setTerminalFixApproval] = useState<{
+    }
+  >(bucketKey);
+  const [zabbixApproval, setZabbixApproval] = useApprovalBucket<{request: ZabbixApprovalRequest; threadId: string; bucketKey: string; streamOutput: boolean; turn?: ReactCodeTurn}>(bucketKey);
+  const [workflowsApproval, setWorkflowsApproval] = useApprovalBucket<{ request: WorkflowsApprovalRequest; threadId: string; bucketKey: string; streamOutput: boolean; turn?: ReactCodeTurn }>(bucketKey);
+  const [terminalFixApproval, setTerminalFixApproval] = useApprovalBucket<{
     threadId: string;
     preview: TerminalFixPreview;
     bucketKey: string;
     streamOutput: boolean;
     edited: boolean;
     turn?: ReactCodeTurn;
-  } | null>(null);
+  }>(bucketKey);
 
   // Which assistant message's Sources drawer is currently open.
   // `null` = no drawer open. Cleared on new turn submit per design
@@ -303,11 +325,14 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
 
   useEffect(() => {
     if (!tabId || canvasMode) return;
+    const selectionRevision = getAttentionSelectionRevision(tabId);
+    let active = true;
     agentSessionGet(tabId)
       .then((row) => {
-        if (row) setActiveAgent(tabId, row.agentId);
+        if (active && row && getAttentionSelectionRevision(tabId) === selectionRevision) setActiveAgent(tabId, row.agentId);
       })
       .catch(() => {});
+    return () => { active = false; };
   }, [tabId, canvasMode, setActiveAgent]);
 
   // Lazy-load history for the active (tab, agent) bucket when it's first shown
@@ -348,6 +373,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
 
   const handleAgentChange = async (newAgentId: string) => {
     if (!tabId || canvasMode) return;
+    beginAttentionSelection(tabId);
     setActiveAgent(tabId, newAgentId);
     try {
       await agentSessionSet(tabId, newAgentId);
@@ -423,6 +449,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       if (!tabId || (canvasMode && agentId !== DEFAULT_AGENT_ID)) return;
       if (!isOpen) onToggle();
       // Set active agent for this tab (in-memory + persist)
+      beginAttentionSelection(tabId);
       setActiveAgent(tabId, agentId);
       setTerminalAttachRequested(Boolean(attachTerminal));
       agentSessionSet(tabId, agentId).catch((err) =>
@@ -468,6 +495,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       if (!tabId || tabId !== eventTabId || (canvasMode && agentId !== DEFAULT_AGENT_ID)) return;
       if (!isOpen) onToggle();
       // Set active agent for this tab
+      beginAttentionSelection(tabId);
       setActiveAgent(tabId, agentId);
       agentSessionSet(tabId, agentId).catch((err) =>
         console.error("Failed to persist agent session:", err)
@@ -526,6 +554,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     streamOutput: boolean,
     turn?: ReactCodeTurn,
     invocation?: number,
+    transportError = false,
   ) => {
     if (turn && turn.invocation !== invocation) return;
     if (event.type === "canvas_limitation") {
@@ -533,6 +562,26 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       return;
     }
     if (turn?.settled) return;
+    if (event.type === "transport_error") {
+      handleReactCodeEvent({ type: "error", message: event.message }, keyForTurn, streamOutput, turn, invocation, true);
+      return;
+    }
+    if (turn?.acceptingContinuation && ["token", "thought_start", "tool_call", "tool_result", "terminal_control_started", "terminal_investigation_plan", "terminal_command_start", "terminal_command_result", "final", "iac_approval_request", "terminal_fix_approval_request", "continuation_available"].includes(event.type)) {
+      turn.acceptingContinuation = false;
+      turn.paused = false;
+      turn.attention.progress();
+    }
+    // An explicit engine error consumes a resumed invocation; a rejected IPC
+    // alone does not prove that the engine accepted the checkpoint.
+    if (event.type === "error" && !transportError && turn?.continuationAttempt) {
+      turn.continuationAttempt = false;
+      turn.acceptingContinuation = false;
+      turn.paused = false;
+      turn.attention.progress();
+      setContinuationByBucket(current => { const next = { ...current }; delete next[keyForTurn]; return next; });
+      setIacApproval(null); setZabbixApproval(null); setWorkflowsApproval(null); setTerminalFixApproval(null);
+    }
+    if (event.type === "final" && turn?.paused) return;
     if (event.type === "canvas") {
       if (turn?.canvas) {
         if (event.workspace_id === turn.canvas.workspace_id && event.run_id === turn.canvas.run_id)
@@ -541,9 +590,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       }
       return;
     }
-    if (event.type === "terminal_control_started") {
-      setTerminalLeaseId(event.lease_id);
-    } else if (event.type === "terminal_investigation_plan") {
+    if (event.type === "terminal_investigation_plan") {
       setTerminalPlan(event.plan);
     } else if (event.type === "terminal_command_start") {
       setTerminalActions((current) => [
@@ -577,7 +624,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         return next;
       });
     } else if (event.type === "terminal_fix_approval_request") {
-      if (turn) turn.paused = true;
+      if (turn) { turn.continuationAttempt = false; turn.paused = true; turn.attention.needsInput("approval_required", `${turn.attention.runId}:${invocation}:${event.type}`); }
       void saveCanvasStatus(turn, "awaiting_approval");
       setTerminalFixApproval({
         threadId: event.thread_id,
@@ -588,10 +635,9 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         edited: false,
       });
     } else if (event.type === "terminal_lease_ended") {
-      setTerminalLeaseId(null);
       appendToken(keyForTurn, `\n_Terminal control ended: ${event.reason}._\n`);
     } else if (event.type === "continuation_available") {
-      if (turn) turn.paused = true;
+      if (turn) { turn.continuationAttempt = false; turn.paused = true; turn.attention.needsInput("input_required", `${turn.attention.runId}:${invocation}:${event.type}`); }
       void saveCanvasStatus(turn, "awaiting_approval");
       setContinuationByBucket((current) => ({
         ...current,
@@ -634,6 +680,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           } }));
         }
         turn.settled = true;
+        turn.attention.finished();
         void saveCanvasStatus(turn, "completed");
         if (event.response.trim()) void saveAiMessage({
           tabId: turn.tabId, agentId: turn.agentId, role: "assistant",
@@ -651,8 +698,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       delete streamedGenerationRef.current[keyForTurn];
       setStreaming(keyForTurn, false);
     } else if (event.type === "error") {
+      if (transportError && turn?.paused) void saveCanvasStatus(turn, "awaiting_approval");
       if (turn && !turn.paused) {
         turn.settled = true;
+        turn.attention.failed();
         void saveCanvasStatus(turn, "failed");
       }
       delete streamedGenerationRef.current[keyForTurn];
@@ -719,7 +768,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           },
         });
       }
-      if (turn) turn.paused = true;
+      if (turn) { turn.continuationAttempt = false; turn.paused = true; turn.attention.needsInput("approval_required", `${turn.attention.runId}:${invocation}:${event.type}`); }
       void saveCanvasStatus(turn, "awaiting_approval");
     }
   };
@@ -749,12 +798,13 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     setTerminalFixApproval(null);
     if (!pending || pending.turn?.settled) return;
     const invocation = pending.turn ? ++pending.turn.invocation : undefined;
-    if (pending.turn) pending.turn.paused = false;
+    if (pending.turn) { pending.turn.acceptingContinuation = true; pending.turn.continuationAttempt = true; }
     await saveCanvasStatus(pending.turn, "collecting");
     if (pending.turn && (pending.turn.settled || pending.turn.invocation !== invocation)) return;
     try {
       if (decision === "deny") {
         await agentTerminalCancel(pending.preview.lease_id);
+        // Revoking a terminal lease is not cancellation of the paused graph.
         appendToken(pending.bucketKey, "\n_Rejected — no switch changes were made._\n");
         await agentReactResume({
           threadId: pending.threadId,
@@ -768,6 +818,9 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             invocation,
           ),
         });
+        if (pending.turn?.acceptingContinuation && !pending.turn.settled && pending.turn.invocation === invocation) {
+          pending.turn.acceptingContinuation = false; pending.turn.paused = false; pending.turn.attention.progress();
+        }
         return;
       }
 
@@ -793,8 +846,12 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           invocation,
         ),
       });
+      if (pending.turn?.acceptingContinuation && !pending.turn.settled && pending.turn.invocation === invocation) {
+        pending.turn.acceptingContinuation = false; pending.turn.paused = false; pending.turn.attention.progress();
+      }
     } catch (approvalError) {
-      handleReactCodeEvent({ type: "error", message: approvalError instanceof Error ? approvalError.message : String(approvalError) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation);
+      if (pending.turn?.paused && pending.turn.acceptingContinuation) { pending.turn.acceptingContinuation = false; setTerminalFixApproval(pending); }
+      handleReactCodeEvent({ type: "error", message: approvalError instanceof Error ? approvalError.message : String(approvalError) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation, true);
     } finally {
       if (!pending.turn || (reactCodeTurns.current[pending.bucketKey] === pending.turn && pending.turn.invocation === invocation)) setStreaming(pending.bucketKey, false);
     }
@@ -806,7 +863,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     setIacApproval(null);
     if (!pending || pending.turn?.settled) return;
     const invocation = pending.turn ? ++pending.turn.invocation : undefined;
-    if (pending.turn) pending.turn.paused = false;
+    if (pending.turn) { pending.turn.acceptingContinuation = true; pending.turn.continuationAttempt = true; }
     await saveCanvasStatus(pending.turn, "collecting");
     if (pending.turn && (pending.turn.settled || pending.turn.invocation !== invocation)) return;
     appendToken(
@@ -828,8 +885,12 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           invocation,
         ),
       });
+      if (pending.turn?.acceptingContinuation && !pending.turn.settled && pending.turn.invocation === invocation) {
+        pending.turn.acceptingContinuation = false; pending.turn.paused = false; pending.turn.attention.progress();
+      }
     } catch (e) {
-      handleReactCodeEvent({ type: "error", message: e instanceof Error ? e.message : String(e) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation);
+      if (pending.turn?.paused && pending.turn.acceptingContinuation) { pending.turn.acceptingContinuation = false; setIacApproval(pending); }
+      handleReactCodeEvent({ type: "error", message: e instanceof Error ? e.message : String(e) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation, true);
     } finally {
       if (!pending.turn || (reactCodeTurns.current[pending.bucketKey] === pending.turn && pending.turn.invocation === invocation)) setStreaming(pending.bucketKey, false);
     }
@@ -837,18 +898,18 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   const handleZabbixDecision = async (decision: "approve" | "deny") => {
     const pending=zabbixApproval; setZabbixApproval(null); if(!pending || pending.turn?.settled)return;
     const invocation = pending.turn ? ++pending.turn.invocation : undefined;
-    if (pending.turn) pending.turn.paused = false;
+    if (pending.turn) { pending.turn.acceptingContinuation = true; pending.turn.continuationAttempt = true; }
     await saveCanvasStatus(pending.turn, "collecting");
     if (pending.turn && (pending.turn.settled || pending.turn.invocation !== invocation)) return;
-    try { await agentReactResume({threadId:pending.threadId,decision,streamOutput:pending.streamOutput,onEvent:(event)=>handleReactCodeEvent(event,pending.bucketKey,pending.streamOutput,pending.turn,invocation)}); }
-    catch(e){handleReactCodeEvent({type:"error",message:e instanceof Error?e.message:String(e)},pending.bucketKey,pending.streamOutput,pending.turn,invocation);} finally {if (!pending.turn || (reactCodeTurns.current[pending.bucketKey] === pending.turn && pending.turn.invocation === invocation)) setStreaming(pending.bucketKey,false);}
+    try { await agentReactResume({threadId:pending.threadId,decision,streamOutput:pending.streamOutput,onEvent:(event)=>handleReactCodeEvent(event,pending.bucketKey,pending.streamOutput,pending.turn,invocation)}); if (pending.turn?.acceptingContinuation && !pending.turn.settled && pending.turn.invocation === invocation) { pending.turn.acceptingContinuation = false; pending.turn.paused = false; pending.turn.attention.progress(); } }
+    catch(e){if (pending.turn?.paused && pending.turn.acceptingContinuation) { pending.turn.acceptingContinuation = false; setZabbixApproval(pending); } handleReactCodeEvent({type:"error",message:e instanceof Error?e.message:String(e)},pending.bucketKey,pending.streamOutput,pending.turn,invocation,true);} finally {if (!pending.turn || (reactCodeTurns.current[pending.bucketKey] === pending.turn && pending.turn.invocation === invocation)) setStreaming(pending.bucketKey,false);}
   };
   const handleWorkflowsDecision = async (decision: "approve" | "deny") => {
     const pending = workflowsApproval;
     if (!pending || pending.turn?.settled) return;
     const invocation = pending.turn ? ++pending.turn.invocation : undefined;
     setWorkflowsApproval(null);
-    if (pending.turn) pending.turn.paused = false;
+    if (pending.turn) { pending.turn.acceptingContinuation = true; pending.turn.continuationAttempt = true; }
     await saveCanvasStatus(pending.turn, "collecting");
     if (pending.turn && (pending.turn.settled || pending.turn.invocation !== invocation)) return;
     setStreaming(pending.bucketKey, true);
@@ -859,8 +920,12 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         streamOutput: pending.streamOutput,
         onEvent: (event) => handleReactCodeEvent(event, pending.bucketKey, pending.streamOutput, pending.turn, invocation),
       });
+      if (pending.turn?.acceptingContinuation && !pending.turn.settled && pending.turn.invocation === invocation) {
+        pending.turn.acceptingContinuation = false; pending.turn.paused = false; pending.turn.attention.progress();
+      }
     } catch (error) {
-      handleReactCodeEvent({ type: "error", message: error instanceof Error ? error.message : String(error) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation);
+      if (pending.turn?.paused && pending.turn.acceptingContinuation) { pending.turn.acceptingContinuation = false; setWorkflowsApproval(pending); }
+      handleReactCodeEvent({ type: "error", message: error instanceof Error ? error.message : String(error) }, pending.bucketKey, pending.streamOutput, pending.turn, invocation, true);
     }
   };
 
@@ -906,7 +971,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     userMessage = terminalRequest.message;
     if (!userMessage || !tabId || !bucketKey || streaming || awaitingCanvasHistory) return;
     const existingTurn = reactCodeTurns.current[bucketKey];
-    if (existingTurn && !existingTurn.settled) return;
+    if (existingTurn && (!existingTurn.settled || existingTurn.cancelling)) return;
 
     if (terminalRequest.requested && activeAgentForTab !== "network-architect") {
       setError(bucketKey, "Terminal attachment is available only to Network Architect.");
@@ -949,7 +1014,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     // events must still land in the conversation that started them.
     const keyForTurn = bucketKey;
     const persistForTurn = { tabId, agentId: persistAgentId };
-    const turn: ReactCodeTurn = { ...persistForTurn, settled: false, paused: false, invocation: 0 };
+    const turn: ReactCodeTurn = { ...persistForTurn, attention: createAttentionRun(persistForTurn), settled: false, paused: false, invocation: 0 };
     const invocation = turn.invocation;
     const streamOutputForTurn = aiChatPreferences.streamLlmOutput;
     streamedGenerationRef.current[keyForTurn] = false;
@@ -1005,7 +1070,6 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     setTerminalAttachRequested(false);
     setTerminalPlan(null);
     setTerminalActions([]);
-    setTerminalLeaseId(null);
     clearError(keyForTurn);
     setContinuationByBucket((current) => {
       const next = { ...current };
@@ -1064,6 +1128,9 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       executionMode: selectedAgent?.executionMode,
     });
 
+    turn.execution = !isReactCodeAgent && !isCodeExecAgent && !hasAttachedTools ? "ordinary" : "unsupported";
+    reactCodeTurns.current[keyForTurn] = turn;
+    turn.attention.started();
     try {
       if (isReactCodeAgent) {
         // ReACT loop with code execution tool — agent reasons, writes code, observes, iterates
@@ -1091,7 +1158,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         console.log("[AgentPanel] Using agentCodeExecRun for", activeAgentForTab);
         clearCodeBlocks();
         await agentCodeExecRun(activeAgentForTab, userMessage, (event: CodeExecEvent) => {
-          console.log("[AgentPanel] CodeExec event:", event);
+          if (turn.settled || turn.invocation !== invocation) return;
 
           if (event.type === "code_start") {
             addCodeBlock(event.code);
@@ -1111,15 +1178,18 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             useDiagramStore.getState().addDiagram(event);
             window.dispatchEvent(new CustomEvent("ccie:open-diagram-panel"));
           } else if (event.type === "final") {
+            turn.attention.finished();
+            turn.settled = true;
             appendToken(keyForTurn, event.response);
             setStreaming(keyForTurn, false);
           } else if (event.type === "error") {
+            if (!turn.paused) { turn.attention.failed(); turn.settled = true; }
             setError(keyForTurn, event.message);
             setStreaming(keyForTurn, false);
           }
         }, history);
-        // If streaming wasn't already cleared by final/error events, clear now
-        setStreaming(keyForTurn, false);
+        // A late transport completion must not stop a replacement turn.
+        if (reactCodeTurns.current[keyForTurn] === turn && turn.invocation === invocation) setStreaming(keyForTurn, false);
       } else if (hasAttachedTools) {
         // ReACT agent with tool catalog
         console.log("[AgentPanel] Using agentReactRun for", activeAgentForTab);
@@ -1131,13 +1201,15 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           history,
           streamOutput: streamOutputForTurn,
           onEvent: (event) => {
-            console.log("[AgentPanel] ReACT event:", event);
+            if (turn.settled || turn.invocation !== invocation) return;
 
             // Map ReACT events to chat events
             if (event.type === "token") {
               appendToken(keyForTurn, event.text);
               streamedCurrentGeneration = true;
             } else if (event.type === "final") {
+              turn.attention.finished();
+              turn.settled = true;
               if (!streamOutputForTurn || !streamedCurrentGeneration) {
                 appendToken(keyForTurn, event.response);
               }
@@ -1161,21 +1233,29 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             } else if (event.type === "thought_start") {
               // Optional: show thinking
             } else if (event.type === "error") {
+              turn.attention.failed();
+              turn.settled = true;
               setError(keyForTurn, event.message);
             }
           },
         });
-        // Mark as done
-        setStreaming(keyForTurn, false);
+        if (reactCodeTurns.current[keyForTurn] === turn && turn.invocation === invocation) setStreaming(keyForTurn, false);
       } else {
         // Regular chat stream
         await agentChatStream({
         tabId,
+        runId: turn.attention.runId,
         message: userMessage,
         vendor: tabVendor,
         platform: tabPlatform,
         userTags: activeUserTags,
         onEvent: (event) => {
+          if (turn.settled || turn.invocation !== invocation) return;
+          if (["token", "tool_result", "tool_proposed", "done"].includes(event.type) && turn.acceptingContinuation) {
+            turn.acceptingContinuation = false;
+            turn.paused = false;
+            turn.attention.progress();
+          }
           if (event.type === "token") {
             appendToken(keyForTurn, event.text);
           } else if (event.type === "sources") {
@@ -1190,6 +1270,11 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               );
             }
           } else if (event.type === "tool_proposed") {
+            // Backend registers and awaits approval even when `allowed` is true;
+            // it is allowlist metadata, not automatic execution authorization.
+            turn.paused = true;
+            turn.toolCallId = event.tool_call_id;
+            turn.attention.needsInput("approval_required", event.tool_call_id);
             addMessage(keyForTurn, {
               id: `tool-proposed-${event.tool_call_id}`,
               role: "tool_proposed",
@@ -1222,6 +1307,9 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               timestamp: Date.now(),
             });
           } else if (event.type === "done") {
+            if (turn.paused) return;
+            turn.attention.finished();
+            turn.settled = true;
             setStreaming(keyForTurn, false);
             // Persist the final assistant text turn (latest assistant message in bucket).
             const msgs = useChatStore.getState().messages[keyForTurn] || [];
@@ -1247,6 +1335,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               }
             }
           } else if (event.type === "error") {
+            if (!turn.paused) { turn.attention.failed(); turn.settled = true; }
             setError(keyForTurn, event.message);
             setStreaming(keyForTurn, false);
           }
@@ -1254,9 +1343,9 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       });
       } // end if/else for hasAttachedTools
     } catch (err) {
-      const ownsBucket = !isReactCodeAgent || (reactCodeTurns.current[keyForTurn] === turn && turn.invocation === invocation && !turn.settled);
+      const ownsBucket = reactCodeTurns.current[keyForTurn] === turn && turn.invocation === invocation && !turn.settled;
       if (!ownsBucket) return;
-      if (!turn.settled && !turn.paused) { turn.settled = true; void saveCanvasStatus(turn, "failed"); }
+      if (!turn.settled && !turn.paused) { turn.attention.failed(); turn.settled = true; void saveCanvasStatus(turn, "failed"); }
       console.error("[AgentPanel] Error in handleSend:", err);
       const errorMsg = err instanceof Error ? err.message : String(err);
       console.error("[AgentPanel] Error message:", errorMsg);
@@ -1272,13 +1361,18 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     editedPayload?: Record<string, unknown>
   ) => {
     if (!tabId || !bucketKey) return;
+    const turn = reactCodeTurns.current[bucketKey];
+    if (!turn || turn.settled || turn.toolCallId !== toolCallId) return;
+    turn.acceptingContinuation = true;
     updateToolMessage(bucketKey, toolCallId, {
       toolStatus: action === "run" ? "run" : "rejected",
       ...(editedPayload ? { toolPayload: editedPayload } : {}),
     });
     try {
       await agentApproveTool({ toolCallId, action, editedPayload });
+      if (turn.acceptingContinuation && !turn.settled && turn.toolCallId === toolCallId) { turn.acceptingContinuation = false; turn.paused = false; turn.attention.progress(); }
     } catch (err) {
+      if (turn.paused && turn.acceptingContinuation && turn.toolCallId === toolCallId) { turn.acceptingContinuation = false; updateToolMessage(bucketKey, toolCallId, { toolStatus: "pending" }); }
       console.error("Approval failed:", err);
       if (bucketKey) {
         setError(bucketKey, err instanceof Error ? err.message : "Approval failed");
@@ -1289,19 +1383,31 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   const handleStop = async () => {
     if (!tabId || !bucketKey) return;
     const turn = reactCodeTurns.current[bucketKey];
-    if (turn && !turn.settled) {
-      turn.settled = true;
-      void saveCanvasStatus(turn, "cancelled");
+    if (!turn || turn.cancelling) return;
+    if (turn.execution === "unsupported") {
+      setError(bucketKey, "Cancellation is not supported for this agent run. Any pending approval remains actionable.");
+      return;
     }
+    turn.cancelling = true; turn.attention.beginCancellation();
     try {
-      if (terminalLeaseId) await agentTerminalCancel(terminalLeaseId);
-      await agentChatCancel(tabId);
+      // Before dispatch, local cancellation is definitive. Live ordinary chat
+      // requires the backend's acknowledgement of this exact captured run.
+      if (turn.execution === "ordinary") await agentChatCancel(turn.tabId, turn.attention.runId);
+      if (turn) {
+        turn.cancelling = false;
+        turn.attention.cancelled();
+        turn.settled = true;
+        turn.invocation += 1;
+        void saveCanvasStatus(turn, "cancelled");
+      }
+      setIacApproval(null); setZabbixApproval(null); setWorkflowsApproval(null); setTerminalFixApproval(null);
+      setContinuationByBucket(current => { const next = { ...current }; delete next[bucketKey]; return next; });
+      setStreaming(bucketKey, false);
     } catch (err) {
+      if (turn) { turn.cancelling = false; turn.attention.cancellationFailed(); }
+      setError(bucketKey, "Cancellation failed; the run may still be active.");
       console.error("Cancel failed:", err);
     }
-    // Optimistically clear the streaming flag so the UI reverts to Send.
-    // The backend will also emit a Done event, which is idempotent.
-    setStreaming(bucketKey, false);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1337,7 +1443,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       }
       clearError(bucketKey);
       const invocation = turn ? ++turn.invocation : undefined;
-      if (turn) turn.paused = false;
+      if (turn) { turn.acceptingContinuation = true; turn.continuationAttempt = true; }
       await saveCanvasStatus(turn, "collecting");
       if (turn && (turn.settled || turn.invocation !== invocation)) return;
       setContinuationByBucket((current) => {
@@ -1358,8 +1464,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             invocation,
           ),
         });
+        if (turn?.acceptingContinuation && !turn.settled && turn.invocation === invocation) { turn.acceptingContinuation = false; turn.paused = false; turn.attention.progress(); }
       } catch (continuationError) {
-        handleReactCodeEvent({ type: "error", message: continuationError instanceof Error ? continuationError.message : String(continuationError) }, bucketKey, aiChatPreferences.streamLlmOutput, turn, invocation);
+        if (turn?.paused && turn.acceptingContinuation) { turn.acceptingContinuation = false; setContinuationByBucket(current => ({ ...current, [bucketKey]: current[bucketKey] ?? threadId })); }
+        handleReactCodeEvent({ type: "error", message: continuationError instanceof Error ? continuationError.message : String(continuationError) }, bucketKey, aiChatPreferences.streamLlmOutput, turn, invocation, true);
       } finally {
         if (!turn || (reactCodeTurns.current[bucketKey] === turn && turn.invocation === invocation)) setStreaming(bucketKey, false);
       }
@@ -1378,7 +1486,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   };
 
   return (
-    <div className={`agent-panel ${isOpen ? "open" : "collapsed"}`}>
+    <div className={`agent-panel ${isOpen ? "open" : "collapsed"}`} data-attention-bucket={isOpen ? bucketKey : undefined} tabIndex={-1}>
       {!canvasMode && <button ref={agentToggleRef} className="agent-toggle" onClick={onToggle} title="Toggle AI Chat">
         {isOpen ? "›" : "‹"}
       </button>}
