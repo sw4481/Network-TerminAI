@@ -2245,6 +2245,7 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
                             user_msg=message,
                             ctx={
                                 "history": history,
+                                "kanban_task": params.get("kanban_task") is True,
                                 **(
                                     {"canvas": params["canvas"]}
                                     if params.get("canvas") is not None

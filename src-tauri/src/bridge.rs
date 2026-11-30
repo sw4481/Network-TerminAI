@@ -371,6 +371,31 @@ impl Inner {
         }
     }
 
+    fn disconnect_reason(&self, read_error: Option<std::io::ErrorKind>) -> String {
+        self.stopped.store(true, Ordering::Release);
+        // EOF can precede waitpid's exit notification. Never block the reader
+        // indefinitely or infer a recycle from EOF alone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let status = loop {
+            let status = self
+                .child
+                .try_lock()
+                .and_then(|mut child| child.try_wait().ok().flatten());
+            if status.is_some() || std::time::Instant::now() >= deadline {
+                break status;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        if let Some(kind) = read_error {
+            return format!("sidecar stdout read failed ({kind:?})");
+        }
+        match status {
+            Some(status) if status.code() == Some(75) => "sandbox execution timed out; sidecar recycled for safety (exit code 75). Earlier actions may have completed; inspect the run before retrying.".into(),
+            Some(status) => format!("sidecar exited ({status})"),
+            None => "sidecar stdout closed; exit status unconfirmed".into(),
+        }
+    }
+
     fn write(self: &Arc<Self>, line: String) -> Result<()> {
         if self.stopped.load(Ordering::Acquire) {
             bail!("Sidecar stopped; cleanup remains owned until reaped");
@@ -495,10 +520,11 @@ impl SidecarSupervisor {
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 let mut buf = String::new();
-                loop {
+                let read_error = loop {
                     buf.clear();
                     match reader.read_line(&mut buf) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break None,
+                        Err(error) => break Some(error.kind()),
                         Ok(_) => {}
                     }
                     let line = buf.trim();
@@ -570,14 +596,15 @@ impl SidecarSupervisor {
                     } else {
                         tracing::warn!(id = %id, "supervisor: response for unknown id");
                     }
-                }
+                };
+                let reason = reader_inner.disconnect_reason(read_error);
                 // Reader exiting: drain pending senders with Disconnected.
                 let drained: Vec<_> = {
                     reader_inner.pending.lock().drain().collect()
                 };
                 for (_id, tx) in drained {
                     let _ = tx.send(SupervisorEvent::Disconnected(
-                        "sidecar stdout closed".into(),
+                        reason.clone(),
                     ));
                 }
             })

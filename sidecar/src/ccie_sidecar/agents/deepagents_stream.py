@@ -438,6 +438,7 @@ async def run_and_stream(
     return_on_interrupt: bool = False,
     stream_output: bool = False,
     continue_on_step_limit: bool = False,
+    kanban_task: bool = False,
 ) -> dict[str, Any]:
     """
     Run a DeepAgents graph and stream events to our NDJSON contract.
@@ -493,6 +494,25 @@ async def run_and_stream(
     canvas_turn = getattr(graph, "_ccie_canvas_turn", None)
     if not isinstance(canvas_turn, _CanvasTurn):
         canvas_turn = None
+    # Retain the scope on compiled graphs for existing approval/step resumes.
+    kanban_task = kanban_task or getattr(graph, "_ccie_kanban_task", False) is True
+    pending_candidate = ""
+    kanban_review = None
+
+    def publish_review(evaluation):
+        nonlocal kanban_review
+        if kanban_review is not None:
+            return
+        status = evaluation.get("result")
+        if status == "max_iterations_reached":
+            status = "needs_revision"
+        if status not in {"satisfied", "needs_revision", "failed", "grader_error", "unavailable"}:
+            status = "grader_error"
+        kanban_review = status
+        on_event({"type": "review_result", "status": status,
+                  "explanation": evaluation.get("explanation") or "",
+                  "criteria": evaluation.get("criteria") or []})
+
     pending_canvas_final = ""
     canvas_review_status = None
     canvas_review_required = False
@@ -519,8 +539,13 @@ async def run_and_stream(
 
             # Handle custom events (drawio diagrams from inside execute_python_code)
             if mode == "custom":
-                if is_top_level and isinstance(payload, dict) and payload.get("type") == "rubric_evaluation_start":
-                    canvas_review_required = True
+                if is_top_level and isinstance(payload, dict):
+                    if payload.get("type") == "rubric_evaluation_start":
+                        canvas_review_required = True
+                        if kanban_task:
+                            on_event({"type": "review_started"})
+                    elif kanban_task and payload.get("type") == "rubric_evaluation_end":
+                        publish_review(payload)
                 # Custom events are emitted by get_stream_writer() inside tools
                 # drawio helper calls: emit({"type": "diagram", ...})
                 if isinstance(payload, dict) and payload.get("type") == "diagram":
@@ -574,6 +599,11 @@ async def run_and_stream(
                     if is_top_level and node_name == "RubricMiddleware.after_agent":
                         canvas_review_status = node_output.get("_rubric_status")
                         canvas_review_required = True
+                        if kanban_task:
+                            evaluations = node_output.get("_rubric_evaluations") or []
+                            publish_review(evaluations[-1] if evaluations else {"result": canvas_review_status})
+                            # Framework review messages are not a new candidate.
+                            continue
                     messages = node_output.get("messages", []) or []
 
                     for msg in messages:
@@ -716,8 +746,15 @@ async def run_and_stream(
                                 if text_blocks:
                                     final_text = text_blocks[0].get("text", "")
 
+                            if kanban_task and isinstance(msg.content, list):
+                                final_text = "\n".join(b.get("text", "") for b in msg.content
+                                                       if isinstance(b, dict) and b.get("type") == "text")
                             if final_text and is_top_level:
-                                if canvas_turn is not None:
+                                if kanban_task:
+                                    if node_name == "model":
+                                        pending_candidate = final_text
+                                        on_event({"type": "candidate", "response": final_text})
+                                elif canvas_turn is not None:
                                     # This is a draft until after_agent review finishes.
                                     pending_canvas_final = final_text
                                     canvas_review_status = None
@@ -733,13 +770,24 @@ async def run_and_stream(
                 # top-level model output belongs in the main chat transcript;
                 # specialist subagent chunks stay represented by their normal
                 # tool lifecycle events.
-                if stream_output and is_top_level and canvas_turn is None:
+                if stream_output and is_top_level and canvas_turn is None and not kanban_task:
                     # Canvas publishes only the reviewed answer, never draft tokens.
                     text = _stream_text_from_payload(payload)
                     if text:
                         on_event({"type": "token", "text": text})
 
-        if canvas_turn is not None and pending_canvas_final:
+        if kanban_task:
+            if kanban_review is None:
+                publish_review({"result": "unavailable", "explanation": "No completed rubric review was received."})
+            if pending_candidate and kanban_review == "satisfied":
+                if canvas_turn is not None:
+                    canvas_turn.context.finish_presentation()
+                final_text_seen = True
+                on_event({"type": "final", "response": pending_candidate})
+            else:
+                error_kind = "answer_review"
+                error_type = "AnswerReviewIncomplete"
+        elif canvas_turn is not None and pending_canvas_final:
             # RubricMiddleware sees only the first 4000 characters of each message.
             if len(pending_canvas_final) <= 4000 and (not canvas_review_required or canvas_review_status == "satisfied"):
                 canvas_turn.context.finish_presentation()

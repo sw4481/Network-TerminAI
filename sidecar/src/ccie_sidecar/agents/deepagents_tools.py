@@ -17,6 +17,34 @@ from ccie_sidecar.agents.tool_output import (
 )
 
 
+def create_wait_for_status_tool() -> StructuredTool:
+    """Wait outside sandbox execution; the task-owned process bounds the run."""
+    import asyncio
+    import time
+    from pydantic import BaseModel, Field
+
+    class WaitInput(BaseModel):
+        seconds: float = Field(strict=True, ge=0, le=300, allow_inf_nan=False)
+
+    async def wait_for_status(seconds: float) -> str:
+        start = time.monotonic()
+        await asyncio.sleep(seconds)
+        return json.dumps({"wait_completed": True, "elapsed_seconds": time.monotonic() - start})
+
+    return StructuredTool.from_function(
+        coroutine=wait_for_status,
+        name="wait_for_status",
+        args_schema=WaitInput,
+        description=(
+            "Wait 0–300 seconds before a fresh status query, outside Python execution. "
+            "Every execute_python_code call has a 30-second wall-clock budget: do not "
+            "sleep or run long polling loops inside it. Instead start an operation, "
+            "call this wait tool, then issue a short status query. This only waits; "
+            "it does not confirm an external operation completed or authorize a retry."
+        ),
+    )
+
+
 def create_execute_python_code_tool(
     cli_package: str | None,
     vault_secrets: dict[str, Any],

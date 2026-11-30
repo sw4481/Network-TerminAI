@@ -25,13 +25,22 @@ pub enum AgentResponse {
 #[derive(Clone)]
 pub struct AgentBridge {
     supervisor: Arc<SidecarSupervisor>,
+    program: String,
+    args: Vec<String>,
 }
 
 impl AgentBridge {
     pub fn new(program: String, args: Vec<String>) -> Self {
         Self {
-            supervisor: Arc::new(SidecarSupervisor::new(program, args)),
+            supervisor: Arc::new(SidecarSupervisor::new(program.clone(), args.clone())),
+            program,
+            args,
         }
+    }
+
+    /// A fresh process owner with the same launch configuration, not a shared clone.
+    pub fn isolated(&self) -> Self {
+        Self::new(self.program.clone(), self.args.clone())
     }
 
     /// Tear the child down. Next `call` re-spawns lazily.

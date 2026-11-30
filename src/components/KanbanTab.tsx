@@ -93,6 +93,11 @@ export function KanbanTab() {
         {selected.task.status === "review" && <button disabled={busy} onClick={() => void act(() => approve(selected.task.id))}>Approve</button>}
       </header>
       {selected.task.details && <p>{selected.task.details}</p>}
+      {selected.task.status === "review" && selected.runs[0]?.error && <p role="status">{selected.runs[0].error}</p>}
+      {selected.task.result && <>
+        <h3>{selected.task.status === "review" ? "Provisional result — review required" : "Result"}</h3>
+        <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{selected.task.result}</p>
+      </>}
       <h3>Activity</h3>
       <ol>{[...selected.activity].reverse().map((item) => <li key={item.id}><span>{item.message}</span><time>{new Date(item.createdAt * 1000).toLocaleString()}</time></li>)}</ol>
       {selected.runs.length > 0 && <details><summary>Run history ({selected.runs.length})</summary><ol>{selected.runs.map((run) => <li key={run.id}>Attempt {run.attempt}: {run.status}{run.error ? ` — ${run.error}` : ""}</li>)}</ol></details>}

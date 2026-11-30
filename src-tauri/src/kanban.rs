@@ -222,14 +222,6 @@ fn sanitize_text(value: &str) -> String {
         .into_owned()
 }
 
-fn retry_delay_seconds(attempt: i64) -> Option<i64> {
-    match attempt {
-        1 => Some(30),
-        2 => Some(60),
-        _ => None,
-    }
-}
-
 fn tool_name_for_catalog(name: &str, agent_id: &str, tool_id: &str, collisions: usize) -> String {
     if collisions > 1 {
         format!("{agent_id}__{tool_id}__{name}")
@@ -249,6 +241,61 @@ fn namespace_catalog_entry(
     if let Some(function) = obj.get_mut("function").and_then(Value::as_object_mut) {
         function.insert("name".into(), json!(namespaced));
     }
+}
+
+const KANBAN_TIMEOUT_KEY: &str = "ccie_kanban_timeout_minutes";
+const DEFAULT_KANBAN_TIMEOUT_MINUTES: u32 = 30;
+
+fn validate_timeout(minutes: u32) -> Result<u32, String> {
+    if (1..=240).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err("Kanban run timeout must be a whole number from 1 to 240 minutes".into())
+    }
+}
+
+fn ensure_timeout_settings(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')))")
+}
+
+fn read_timeout(conn: &Connection) -> Result<u32, String> {
+    ensure_timeout_settings(conn)
+        .map_err(|error| format!("Unable to load Kanban timeout: {error}"))?;
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_flags WHERE key=?1",
+            [KANBAN_TIMEOUT_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("Unable to load Kanban timeout: {error}"))?;
+    match value {
+        None => Ok(DEFAULT_KANBAN_TIMEOUT_MINUTES),
+        Some(value) => validate_timeout(
+            value
+                .parse::<u32>()
+                .map_err(|_| "Stored Kanban timeout is invalid")?,
+        ),
+    }
+}
+
+fn write_timeout(conn: &Connection, minutes: u32) -> Result<(), String> {
+    validate_timeout(minutes)?;
+    ensure_timeout_settings(conn)
+        .map_err(|error| format!("Unable to save Kanban timeout: {error}"))?;
+    conn.execute("INSERT INTO app_flags(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![KANBAN_TIMEOUT_KEY,minutes.to_string()])
+        .map_err(|error| format!("Unable to save Kanban timeout: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn kanban_get_timeout(state: tauri::State<'_, AppState>) -> Result<u32, String> {
+    read_timeout(&state.db.lock())
+}
+
+#[tauri::command]
+pub fn kanban_set_timeout(state: tauri::State<'_, AppState>, minutes: u32) -> Result<(), String> {
+    write_timeout(&state.db.lock(), minutes)
 }
 
 #[tauri::command]
@@ -380,7 +427,7 @@ pub fn kanban_retry(
         &id,
         None,
         "retry",
-        "Manual retry started with a fresh retry budget",
+        "Manual retry requested; prior actions may already have completed",
         json!({}),
     )
     .map_err(|e| e.to_string())?;
@@ -447,43 +494,33 @@ impl KanbanScheduler {
 
 fn recover_interrupted(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
-    let conn = state.db.lock();
-    let mut stmt =
-        match conn.prepare("SELECT id,retry_generation FROM kanban_tasks WHERE status='running'") {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!(%e,"kanban: recovery query failed");
-                return;
-            }
-        };
+    recover_interrupted_tasks(&state.db.lock());
+}
+
+fn recover_interrupted_tasks(conn: &Connection) {
+    let mut stmt = match conn.prepare("SELECT id FROM kanban_tasks WHERE status='running'") {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(%e,"kanban: recovery query failed");
+            return;
+        }
+    };
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .query_map([], |r| r.get::<_, String>(0))
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>());
     let Ok(rows) = rows else { return };
     drop(stmt);
-    for (id, generation) in rows {
-        let _ = conn.execute("UPDATE kanban_runs SET status='failed',finished_at=strftime('%s','now'),error='Application stopped during execution' WHERE task_id=?1 AND status='running'", [&id]);
-        let attempt: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM kanban_runs WHERE task_id=?1 AND generation=?2",
-                params![id, generation],
-                |r| r.get(0),
-            )
-            .unwrap_or(1);
-        let delay = retry_delay_seconds(attempt).unwrap_or(0);
-        let next = if delay > 0 { "ready" } else { "blocked" };
-        let _ = conn.execute("UPDATE kanban_tasks SET status=?2,next_attempt_at=strftime('%s','now')+?3,updated_at=strftime('%s','now') WHERE id=?1", params![id,next,delay]);
+    for id in rows {
+        let error = format!("Application stopped during execution. {UNCERTAIN_EFFECTS}");
+        let _ = conn.execute("UPDATE kanban_runs SET status='failed',finished_at=strftime('%s','now'),error=?2 WHERE task_id=?1 AND status='running'", params![id,error]);
+        let _ = conn.execute("UPDATE kanban_tasks SET status='blocked',next_attempt_at=0,result=COALESCE(NULLIF(result,''),?2),updated_at=strftime('%s','now') WHERE id=?1", params![id,error]);
         let _ = KanbanRepo::activity(
-            &conn,
+            conn,
             &id,
             None,
             "recovered",
-            if next == "blocked" {
-                "Interrupted task exhausted its retry budget"
-            } else {
-                "Interrupted task queued for retry"
-            },
-            json!({"retryDelaySeconds":delay}),
+            &error,
+            json!({"automaticRetry":false}),
         );
     }
 }
@@ -546,17 +583,87 @@ fn event_activity(
     }
 }
 
+const UNCERTAIN_EFFECTS: &str = "Some actions may have completed. Check their effects before manually retrying; this task will not be replayed automatically.";
+
+struct RunSidecar(Arc<crate::bridge::SidecarSupervisor>);
+
+impl Drop for RunSidecar {
+    fn drop(&mut self) {
+        self.0.shutdown_permanently();
+    }
+}
+
+async fn supervise_run<F, C>(
+    bridge: &AgentBridge,
+    timeout: Duration,
+    mut cancelled: C,
+    future: F,
+) -> Result<(String, String), String>
+where
+    F: std::future::Future<Output = Result<(String, String), String>>,
+    C: FnMut() -> bool,
+{
+    // This guard also revokes ownership if the enclosing task future is dropped.
+    let owner = RunSidecar(bridge.supervisor());
+    tokio::pin!(future);
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let mut check = tokio::time::interval(Duration::from_millis(100));
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            _ = &mut deadline => break Err("Kanban run exceeded its wall-clock deadline".into()),
+            _ = check.tick() => if cancelled() { break Err("Task cancelled".into()); },
+            result = &mut future => break result,
+        }
+    };
+    owner
+        .0
+        .try_shutdown_permanently()
+        .map_err(|error| format!("Run sidecar cleanup unconfirmed: {error}"))?;
+    outcome
+}
+
 async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
     let (db, bridge, agents, task) = {
         let state = app.state::<AppState>();
         (
             state.db.clone(),
-            state.agent.clone(),
+            state.agent.isolated(),
             state.agents_loader.clone(),
             run.task.clone(),
         )
     };
-    let result = run_agent(app, &db, &bridge, &agents, &task, &run).await;
+    let timeout_minutes = read_timeout(&db.lock());
+    let result = match timeout_minutes {
+        Ok(timeout_minutes) => {
+            event_activity(
+                app,
+                &task.id,
+                &run.run_id,
+                "configured",
+                "Run timeout loaded",
+                json!({"timeoutMinutes":timeout_minutes}),
+            );
+            supervise_run(
+                &bridge,
+                Duration::from_secs(u64::from(timeout_minutes) * 60),
+                || {
+                    db.lock()
+                        .query_row(
+                            "SELECT status FROM kanban_tasks WHERE id=?1",
+                            [&task.id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .map(|status| status != "running")
+                        .unwrap_or(true)
+                },
+                run_agent(app, &db, &bridge, &agents, &task, &run),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let conn = db.lock();
     let status_now: String = conn
         .query_row(
@@ -566,62 +673,137 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
         )
         .unwrap_or_else(|_| "cancelled".into());
     if status_now == "cancelled" {
-        let _ = conn.execute("UPDATE kanban_runs SET status='cancelled',finished_at=strftime('%s','now') WHERE id=?1", [&run.run_id]);
+        let message = format!("Task cancelled. {UNCERTAIN_EFFECTS}");
+        let _ = conn.execute("UPDATE kanban_runs SET status='cancelled',finished_at=strftime('%s','now'),error=?2 WHERE id=?1", params![run.run_id,message]);
+        let _ = conn.execute(
+            "UPDATE kanban_tasks SET result=COALESCE(NULLIF(result,''),?2) WHERE id=?1",
+            params![task.id, message],
+        );
         let _ = app.emit(
             "kanban://task_activity",
             json!({"taskId":task.id,"kind":"cancelled"}),
         );
         return;
     }
-    match result {
-        Ok((agent_id, final_text)) => {
-            let status = if task.completion_mode == "human_review" {
-                "review"
-            } else {
-                "done"
-            };
-            let _ = conn.execute(
-                "UPDATE kanban_runs SET status=?2,finished_at=strftime('%s','now') WHERE id=?1",
-                params![run.run_id, status],
-            );
-            let _ = conn.execute("UPDATE kanban_tasks SET status=?2,assigned_agent=?3,result=?4,updated_at=strftime('%s','now') WHERE id=?1", params![task.id,status,agent_id,final_text]);
-            let _ = KanbanRepo::activity(
-                &conn,
-                &task.id,
-                Some(&run.run_id),
-                "completed",
-                if status == "review" {
-                    "Execution finished and is waiting for review"
-                } else {
-                    "Execution finished"
-                },
-                json!({"agentId":agent_id}),
-            );
+    match persist_run_outcome(&conn, &run, result) {
+        Ok(status) => {
             let _ = app.emit(
                 "kanban://task_activity",
                 json!({"taskId":task.id,"kind":status}),
             );
         }
-        Err(error) => {
-            let delay = retry_delay_seconds(run.attempt).unwrap_or(0);
-            let retry_status = if delay > 0 { "ready" } else { "blocked" };
-            let safe_error = sanitize_text(&error);
-            let _ = conn.execute("UPDATE kanban_runs SET status='failed',finished_at=strftime('%s','now'),error=?2 WHERE id=?1", params![run.run_id,safe_error]);
-            let _ = conn.execute("UPDATE kanban_tasks SET status=?2,next_attempt_at=strftime('%s','now')+?3,updated_at=strftime('%s','now'),result=?4 WHERE id=?1", params![task.id,retry_status,delay,Some(sanitize_text(&error))]);
-            let _ = KanbanRepo::activity(
-                &conn,
-                &task.id,
-                Some(&run.run_id),
-                "failed",
-                &safe_error,
-                json!({"attempt":run.attempt,"retryDelaySeconds":delay}),
-            );
-            let _ = app.emit(
-                "kanban://task_activity",
-                json!({"taskId":task.id,"kind":retry_status}),
-            );
-        }
+        Err(error) => tracing::error!(%error, "kanban: unable to persist run outcome"),
     }
+}
+
+fn review_passed(value: &Value) -> bool {
+    value.get("status").and_then(Value::as_str) == Some("satisfied")
+        && value
+            .get("criteria")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.get("passed").and_then(Value::as_bool) == Some(true))
+            })
+}
+
+fn persist_run_outcome(
+    conn: &Connection,
+    run: &RunStart,
+    result: Result<(String, String), String>,
+) -> rusqlite::Result<&'static str> {
+    let tx = conn.unchecked_transaction()?;
+    let task = &run.task;
+    let saved: Option<String> = tx.query_row(
+        "SELECT result FROM kanban_tasks WHERE id=?1",
+        [&task.id],
+        |row| row.get(0),
+    )?;
+    let saved = saved.filter(|text| !text.trim().is_empty());
+    let review: Option<(String, String)> = tx.query_row("SELECT metadata,message FROM kanban_activity WHERE run_id=?1 AND kind='review_result' ORDER BY created_at DESC,rowid DESC LIMIT 1", [&run.run_id], |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
+    let reviewing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kanban_activity WHERE run_id=?1 AND kind='review_started')",
+        [&run.run_id],
+        |row| row.get(0),
+    )?;
+    let final_complete: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kanban_activity WHERE run_id=?1 AND kind='review_complete')",
+        [&run.run_id],
+        |row| row.get(0),
+    )?;
+    let stream_error: Option<String> = tx.query_row("SELECT message FROM kanban_activity WHERE run_id=?1 AND kind='error' ORDER BY created_at DESC,rowid DESC LIMIT 1", [&run.run_id], |row| row.get(0)).optional()?;
+    let (status, agent_id, report, reason) = match result {
+        Ok((agent_id, text)) => {
+            let passed = final_complete
+                && stream_error.is_none()
+                && saved.as_deref() == Some(text.as_str())
+                && review.as_ref().is_some_and(|(metadata, _)| {
+                    serde_json::from_str::<Value>(metadata).is_ok_and(|value| review_passed(&value))
+                });
+            let status = if passed && task.completion_mode != "human_review" {
+                "done"
+            } else {
+                "review"
+            };
+            let reason = if passed {
+                None
+            } else if let Some(error) = stream_error {
+                Some(format!(
+                    "Execution stream did not finish cleanly: {error}. Manual review is required."
+                ))
+            } else if review.as_ref().is_some_and(|(metadata, _)| {
+                serde_json::from_str::<Value>(metadata).is_ok_and(|value| review_passed(&value))
+            }) {
+                Some("The reviewed report was not finalized by the agent. Manual review is required.".into())
+            } else {
+                Some(review.map(|(_, message)| message).unwrap_or_else(|| "Automatic review did not produce a valid passing verdict for this report. Manual review is required.".into()))
+            };
+            (status, Some(agent_id), saved.unwrap_or(text), reason)
+        }
+        Err(error) => {
+            let during_review = reviewing
+                && saved.is_some()
+                && !error.starts_with("Run sidecar cleanup unconfirmed:");
+            let reason = if during_review {
+                format!("Automatic review did not complete: {}. Provisional report retained; manual review is required.", sanitize_text(&error))
+            } else {
+                format!("{} {UNCERTAIN_EFFECTS}", sanitize_text(&error))
+            };
+            (
+                if during_review { "review" } else { "blocked" },
+                None,
+                saved.unwrap_or_else(|| reason.clone()),
+                Some(reason),
+            )
+        }
+    };
+    let run_status = if status == "blocked" {
+        "failed"
+    } else {
+        status
+    };
+    if tx.execute("UPDATE kanban_runs SET status=?2,finished_at=strftime('%s','now'),error=?3 WHERE id=?1 AND task_id=?4 AND status='running'", params![run.run_id,run_status,reason,task.id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    if tx.execute("UPDATE kanban_tasks SET status=?2,assigned_agent=COALESCE(?3,assigned_agent),result=?4,next_attempt_at=0,updated_at=strftime('%s','now') WHERE id=?1 AND status='running'", params![task.id,status,agent_id,report])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    KanbanRepo::activity(
+        &tx,
+        &task.id,
+        Some(&run.run_id),
+        if status == "blocked" {
+            "failed"
+        } else {
+            "completed"
+        },
+        reason.as_deref().unwrap_or(if status == "review" {
+            "Execution finished and is waiting for human review"
+        } else {
+            "Execution and review finished"
+        }),
+        json!({"attempt":run.attempt,"automaticRetry":false}),
+    )?;
+    tx.commit()?;
+    Ok(status)
 }
 
 fn kanban_runtime_agent_id(general: bool, agent_id: &str) -> &str {
@@ -788,7 +970,7 @@ async fn run_agent(
 
     let params = json!({
         "agent_id":runtime_agent_id,"message":prompt,"history":[],"system_prompt":system_prompt,"attachments":attachments,
-        "engine":"deepagents","stream_output":true,"topolograph_runtime":topolograph_runtime
+        "engine":"deepagents","stream_output":true,"kanban_task":true,"topolograph_runtime":topolograph_runtime
     });
     let task_id = task.id.clone();
     let run_id = run.run_id.clone();
@@ -818,8 +1000,34 @@ async fn run_agent(
             }
             "code_error" => event_activity(&app_handle,&task_id,&run_id,"error",&sanitize_text(ev.get("error").and_then(Value::as_str).unwrap_or("Execution failed")),json!({})),
             "token" => {},
-            "final" => { let text=ev.get("response").and_then(Value::as_str).unwrap_or(""); *final_sink.lock()=sanitize_text(text); event_activity(&app_handle,&task_id,&run_id,"progress","Agent produced a result",json!({})); },
-            "error" => { let message=sanitize_text(ev.get("message").and_then(Value::as_str).unwrap_or("Agent execution failed")); event_activity(&app_handle,&task_id,&run_id,"error",&message,json!({})); },
+            "candidate" => {
+                let text = sanitize_text(ev.get("response").and_then(Value::as_str).unwrap_or(""));
+                if text.trim().is_empty() { anyhow::bail!("Agent produced an empty provisional report"); }
+                let changed = db_handle.lock().execute("UPDATE kanban_tasks SET result=?2 WHERE id=?1 AND status='running' AND EXISTS(SELECT 1 FROM kanban_runs WHERE id=?3 AND task_id=?1 AND status='running')", params![task_id,text,run_id])?;
+                if changed != 1 { anyhow::bail!("Run no longer owns the task"); }
+                *final_sink.lock() = text;
+                event_activity(&app_handle,&task_id,&run_id,"progress","Provisional report saved",json!({}));
+            },
+            "review_started" => event_activity(&app_handle,&task_id,&run_id,"review_started","Reviewing result",json!({})),
+            "review_result" => {
+                let status = ev.get("status").and_then(Value::as_str).filter(|status| matches!(*status,"satisfied"|"needs_revision"|"failed"|"grader_error"|"unavailable")).unwrap_or("unavailable");
+                let status = if status == "satisfied" && !review_passed(ev) { "unavailable" } else { status };
+                let mut reason = if status == "satisfied" { "Review passed".to_string() } else { "Review needed".to_string() };
+                if let Some(explanation) = ev.get("explanation").and_then(Value::as_str).filter(|text| !text.is_empty()) { reason.push_str(": "); reason.push_str(explanation); }
+                if let Some(criteria) = ev.get("criteria").and_then(Value::as_array) {
+                    for criterion in criteria.iter().filter(|item| item.get("passed").and_then(Value::as_bool) == Some(false)).take(6) {
+                        if let Some(gap) = criterion.get("gap").and_then(Value::as_str) { reason.push('\n'); reason.push_str(gap); }
+                    }
+                }
+                let reason = sanitize_text(&reason).chars().take(4000).collect::<String>();
+                event_activity(&app_handle,&task_id,&run_id,"review_result",&reason,json!({"status":status,"criteria":sanitize_value(ev.get("criteria").cloned().unwrap_or(Value::Null))}));
+            },
+            "final" => {
+                let text = sanitize_text(ev.get("response").and_then(Value::as_str).unwrap_or(""));
+                if text.trim().is_empty() || *final_sink.lock() != text { anyhow::bail!("Reviewed final report did not match the saved candidate"); }
+                event_activity(&app_handle,&task_id,&run_id,"review_complete","Reviewed report completed",json!({}));
+            },
+            "error" => { let message=sanitize_text(ev.get("message").and_then(Value::as_str).unwrap_or("Agent execution failed")); event_activity(&app_handle,&task_id,&run_id,"error",&message,json!({})); anyhow::bail!(message); },
             _ => {}
         }
         Ok(())
@@ -901,6 +1109,14 @@ async fn route_task(bridge: &AgentBridge, task: &KanbanTask, agents: &[Agent]) -
         (agents[0].id.clone(), true)
     }
 }
+
+#[cfg(test)]
+#[path = "kanban_isolation_tests.rs"]
+mod isolation_tests;
+
+#[cfg(test)]
+#[path = "kanban_review_tests.rs"]
+mod review_tests;
 
 #[cfg(test)]
 mod tests {
@@ -994,13 +1210,6 @@ mod tests {
         );
         assert!(!sanitize_text(r#"{"api_key":"secret-value"}"#).contains("secret-value"));
         assert!(!sanitize_text("Authorization: Bearer live-token").contains("live-token"));
-    }
-
-    #[test]
-    fn retry_budget_uses_two_delayed_retries_then_blocks() {
-        assert_eq!(retry_delay_seconds(1), Some(30));
-        assert_eq!(retry_delay_seconds(2), Some(60));
-        assert_eq!(retry_delay_seconds(3), None);
     }
 
     #[test]

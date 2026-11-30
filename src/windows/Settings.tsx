@@ -17,6 +17,7 @@ import StealthwatchSettingsTab from "../components/settings/StealthwatchSettings
 import IseSettingsTab from "../components/settings/IseSettingsTab";
 import { ApiCatalogUpdateControl } from "../components/settings/ApiCatalogUpdateControl";
 import { AttentionPreference } from "../features/attention/AttentionPreference";
+import { KanbanPreference } from "../features/kanban/KanbanPreference";
 
 const CISCO_API_PAGES = [
   ["stealthwatch", "stealthwatch", "Stealthwatch"], ["ise", "ise", "ISE"], ["cml", "cml", "CML"],
@@ -549,6 +550,7 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
           <div className="settings-content">
         {activeTab === "general" && (
           <div className="tab-content">
+            <KanbanPreference />
             <h2>AI Provider Configuration</h2>
             <p className="muted" style={{ marginBottom: "24px" }}>
               Configure the AI provider and model used for all AI features (command translation, AI chat, skill invocation).

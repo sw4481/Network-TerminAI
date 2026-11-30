@@ -1046,6 +1046,8 @@ pub fn run() {
             heartbeat::commands::heartbeat_suggestion_dismiss,
             heartbeat::commands::heartbeat_export,
             heartbeat::commands::heartbeat_import,
+            kanban::kanban_get_timeout,
+            kanban::kanban_set_timeout,
             kanban::kanban_list,
             kanban::kanban_create,
             kanban::kanban_get,

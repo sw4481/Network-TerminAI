@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The optional attention leaf has its own real-component/backend-contract tests.
 vi.mock("../features/attention/AttentionPreference", () => ({ AttentionPreference: () => null }));
+// The Kanban timeout leaf has its own IPC, validation, and failure tests.
+vi.mock("../features/kanban/KanbanPreference", () => ({ KanbanPreference: () => null }));
 
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/tauri")>(),
