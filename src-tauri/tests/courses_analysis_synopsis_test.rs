@@ -176,13 +176,16 @@ async fn run(unicode_oversize: bool) {
     assert!(costs.contains(&failed), "failed response remains charged");
     assert!(costs.iter().all(|e| e.state == CostState::Known));
     assert_eq!(
-        costs.iter().filter(|e| e.task_key == "summary_roles_v1_0").count(),
+        costs
+            .iter()
+            .filter(|e| e.task_key == "summary_roles_v1_0")
+            .count(),
         1,
         "summary must not redispatch"
     );
-    assert!(costs
-        .iter()
-        .any(|e| e.task_key == "plan_roles_v1_0" && e.attempt == 2 && e.request_id != failed.request_id));
+    assert!(costs.iter().any(|e| e.task_key == "plan_roles_v1_0"
+        && e.attempt == 2
+        && e.request_id != failed.request_id));
     assert_eq!(
         runtime.store.cost_summary(&c.id).unwrap().known_micros,
         costs.len() as i64 * 16

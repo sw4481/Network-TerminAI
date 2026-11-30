@@ -123,12 +123,23 @@ fn rejected_support_allows_targeted_lesson_repair_without_losing_feedback() {
     let (s, c, a, job, lesson, support) = fixture();
     s.retry(&c.id, &support, &a.id).unwrap();
     let report = serde_json::json!({"sha256":"b".repeat(64),"bytes":123});
-    s.fail(&c.id, &a.id, &support, 2, serde_json::json!({"support_report":report,"reason":"unsupported content"})).unwrap();
-    s.restart_production_job(&c.id, c.revision, &job, Some(&lesson)).unwrap();
+    s.fail(
+        &c.id,
+        &a.id,
+        &support,
+        2,
+        serde_json::json!({"support_report":report,"reason":"unsupported content"}),
+    )
+    .unwrap();
+    s.restart_production_job(&c.id, c.revision, &job, Some(&lesson))
+        .unwrap();
     let repaired = s.get_task(&c.id, &lesson).unwrap();
     assert_eq!(repaired.attempt, 2);
     assert_eq!(repaired.status, TaskStatus::Running);
-    assert_eq!(repaired.checkpoint.as_ref().unwrap()["repair_support_report"], report);
+    assert_eq!(
+        repaired.checkpoint.as_ref().unwrap()["repair_support_report"],
+        report
+    );
     assert_eq!(repaired.checkpoint_attempt, Some(2));
     let dependent = s.get_task(&c.id, &support).unwrap();
     assert_eq!(dependent.attempt, 3);

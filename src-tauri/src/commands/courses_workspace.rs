@@ -151,7 +151,11 @@ pub async fn course_capabilities(state: State<'_, AppState>) -> Result<Capabilit
         None
     };
     let compiler = match WorkerSupervisor::compiler() {
-        Ok(worker) => worker.compiler_capabilities().await.ok().is_some_and(|c| c.available && c.version.as_deref() == Some("1.7.4")),
+        Ok(worker) => worker
+            .compiler_capabilities()
+            .await
+            .ok()
+            .is_some_and(|c| c.available && c.version.as_deref() == Some("1.7.4")),
         Err(_) => false,
     };
     let video = if local.is_some() {

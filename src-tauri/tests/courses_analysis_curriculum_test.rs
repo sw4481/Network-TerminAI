@@ -410,7 +410,10 @@ async fn run(case: &str, provider: &str) {
         );
     }
     assert_eq!(
-        costs.iter().filter(|e| e.task_key == "summary_roles_v1_0").count(),
+        costs
+            .iter()
+            .filter(|e| e.task_key == "summary_roles_v1_0")
+            .count(),
         1
     );
     assert!(costs.iter().all(|e| e.state == CostState::Known));
@@ -423,8 +426,10 @@ async fn run(case: &str, provider: &str) {
             .parse()
             .unwrap();
         let schema_bytes = if provider == "vllm"
-            && matches!(entry.task_key.as_str(), "summary_roles_v1_0" | "plan_roles_v1_0" | "course_synthesis_roles_v1")
-        {
+            && matches!(
+                entry.task_key.as_str(),
+                "summary_roles_v1_0" | "plan_roles_v1_0" | "course_synthesis_roles_v1"
+            ) {
             16_384
         } else {
             0

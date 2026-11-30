@@ -24,10 +24,18 @@ fn checked(receipt: &CompilerResult, assignment: &str) -> Result<()> {
     );
     // Only fixed local diagnostics may escape a provider-controlled finish reason.
     let rejection = match receipt.finish_reason.as_str() {
-        "prohibited_assessment" => "native compiler assessment content rejected; explicit inspection/retry required",
-        "prohibited_markup" => "native compiler active markup rejected; explicit inspection/retry required",
-        "invalid_fence" => "native compiler malformed code fence; explicit inspection/retry required",
-        "prohibited_output" => "native compiler prohibited output rejected; explicit inspection/retry required",
+        "prohibited_assessment" => {
+            "native compiler assessment content rejected; explicit inspection/retry required"
+        }
+        "prohibited_markup" => {
+            "native compiler active markup rejected; explicit inspection/retry required"
+        }
+        "invalid_fence" => {
+            "native compiler malformed code fence; explicit inspection/retry required"
+        }
+        "prohibited_output" => {
+            "native compiler prohibited output rejected; explicit inspection/retry required"
+        }
         "stop" if nonempty(&receipt.markdown, 40000) => return Ok(()),
         _ => anyhow::bail!("native compiler output incomplete; explicit inspection/retry required"),
     };
@@ -35,45 +43,133 @@ fn checked(receipt: &CompilerResult, assignment: &str) -> Result<()> {
 }
 
 impl CourseEngine<'_> {
-    fn replay_native_block(&self, id: &str, task: &Task, approval: &crate::courses::store::Approval,
-        plan: &LessonPlan, inventory: &BTreeMap<String, String>, index: u8) -> Result<String> {
-        let mut bound = self.runtime.store.completed_binding_at(id, task.revision, &task.key)?;
+    fn replay_native_block(
+        &self,
+        id: &str,
+        task: &Task,
+        approval: &crate::courses::store::Approval,
+        plan: &LessonPlan,
+        inventory: &BTreeMap<String, String>,
+        index: u8,
+    ) -> Result<String> {
+        let mut bound = self
+            .runtime
+            .store
+            .completed_binding_at(id, task.revision, &task.key)?;
         let assets = bound.assets.clone();
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..32 {
             let origin = &bound.task;
-            ensure!(seen.insert((origin.revision, origin.approval_id.clone())), "native replay lineage cycle");
+            ensure!(
+                seen.insert((origin.revision, origin.approval_id.clone())),
+                "native replay lineage cycle"
+            );
             let old = self.runtime.store.approval(&origin.approval_id)?;
-            ensure!(old.course_id == id && old.revision == origin.revision
-                && old.plan == approval.plan && serde_json::to_value(&old.intake)? == serde_json::to_value(&approval.intake)?
-                && old.source_content_sha256.is_some() && old.source_content_sha256 == approval.source_content_sha256,
-                "native replay approval content differs");
-            self.runtime.store.verify_revision_content(id, origin.revision, &origin.approval_id)?;
-            ensure!(bound.assets == assets && origin.key == task.key && origin.attempt == task.attempt,
-                "native replay lineage binding differs");
-            if let Some(copy) = origin.checkpoint.as_ref().and_then(|c| c.get("copied_from")) {
-                let revision = copy.get("revision").and_then(serde_json::Value::as_i64).ok_or_else(|| anyhow::anyhow!("invalid native replay lineage"))?;
-                ensure!(revision < origin.revision && copy.get("task_key").and_then(serde_json::Value::as_str) == Some(task.key.as_str()), "invalid native replay lineage");
-                let previous = self.runtime.store.completed_binding_at(id, revision, &task.key)?;
-                ensure!(copy.get("approval_id").and_then(serde_json::Value::as_str) == Some(previous.task.approval_id.as_str())
-                    && copy.get("attempt").and_then(serde_json::Value::as_i64) == Some(i64::from(previous.task.attempt)), "native replay lineage ownership differs");
+            ensure!(
+                old.course_id == id
+                    && old.revision == origin.revision
+                    && old.plan == approval.plan
+                    && serde_json::to_value(&old.intake)?
+                        == serde_json::to_value(&approval.intake)?
+                    && old.source_content_sha256.is_some()
+                    && old.source_content_sha256 == approval.source_content_sha256,
+                "native replay approval content differs"
+            );
+            self.runtime
+                .store
+                .verify_revision_content(id, origin.revision, &origin.approval_id)?;
+            ensure!(
+                bound.assets == assets && origin.key == task.key && origin.attempt == task.attempt,
+                "native replay lineage binding differs"
+            );
+            if let Some(copy) = origin
+                .checkpoint
+                .as_ref()
+                .and_then(|c| c.get("copied_from"))
+            {
+                let revision = copy
+                    .get("revision")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("invalid native replay lineage"))?;
+                ensure!(
+                    revision < origin.revision
+                        && copy.get("task_key").and_then(serde_json::Value::as_str)
+                            == Some(task.key.as_str()),
+                    "invalid native replay lineage"
+                );
+                let previous = self
+                    .runtime
+                    .store
+                    .completed_binding_at(id, revision, &task.key)?;
+                ensure!(
+                    copy.get("approval_id").and_then(serde_json::Value::as_str)
+                        == Some(previous.task.approval_id.as_str())
+                        && copy.get("attempt").and_then(serde_json::Value::as_i64)
+                            == Some(i64::from(previous.task.attempt)),
+                    "native replay lineage ownership differs"
+                );
                 bound = previous;
                 continue;
             }
-            let request = format!("{:x}", Sha256::digest(format!("{}:{}:{}", origin.approval_id, origin.key, origin.attempt).as_bytes()));
-            ensure!(self.runtime.store.costs_get(id, approval.revision)?.iter().any(|cost|
-                cost.revision == origin.revision && cost.approval_id == origin.approval_id && cost.task_key == origin.key && cost.attempt == origin.attempt
-                    && cost.request_id == request && cost.state == CostState::Known && cost.actual_micros.is_some()),
-                "native replay requires original known cost");
-            let hashes = plan.evidence_ids.iter().map(|key| {
-                let text = inventory.get(key).ok_or_else(|| anyhow::anyhow!("assigned evidence missing"))?;
-                Ok((key.clone(), format!("{:x}", Sha256::digest(text.as_bytes()))))
-            }).collect::<Result<BTreeMap<_, _>>>()?;
-            let maximum = if approval.intake.mode == CoverageMode::Full { 2600u64 } else { 1400u64 };
-            let assignment = format!("{:x}", Sha256::digest(serde_json::to_vec(&(id, origin.revision, &origin.approval_id,
-                plan, &hashes, approval.source_content_sha256.as_ref().unwrap(), index, maximum))?));
-            let asset = assets.iter().find(|a| a.name == "native_block").ok_or_else(|| anyhow::anyhow!("native block artifact missing"))?;
-            let receipt: CompilerResult = self.read_json(&ArtifactRef { sha256: asset.sha256.clone(), bytes: asset.bytes })?;
+            let request = format!(
+                "{:x}",
+                Sha256::digest(
+                    format!("{}:{}:{}", origin.approval_id, origin.key, origin.attempt).as_bytes()
+                )
+            );
+            ensure!(
+                self.runtime
+                    .store
+                    .costs_get(id, approval.revision)?
+                    .iter()
+                    .any(|cost| cost.revision == origin.revision
+                        && cost.approval_id == origin.approval_id
+                        && cost.task_key == origin.key
+                        && cost.attempt == origin.attempt
+                        && cost.request_id == request
+                        && cost.state == CostState::Known
+                        && cost.actual_micros.is_some()),
+                "native replay requires original known cost"
+            );
+            let hashes = plan
+                .evidence_ids
+                .iter()
+                .map(|key| {
+                    let text = inventory
+                        .get(key)
+                        .ok_or_else(|| anyhow::anyhow!("assigned evidence missing"))?;
+                    Ok((
+                        key.clone(),
+                        format!("{:x}", Sha256::digest(text.as_bytes())),
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            let maximum = if approval.intake.mode == CoverageMode::Full {
+                2600u64
+            } else {
+                1400u64
+            };
+            let assignment = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    id,
+                    origin.revision,
+                    &origin.approval_id,
+                    plan,
+                    &hashes,
+                    approval.source_content_sha256.as_ref().unwrap(),
+                    index,
+                    maximum
+                ))?)
+            );
+            let asset = assets
+                .iter()
+                .find(|a| a.name == "native_block")
+                .ok_or_else(|| anyhow::anyhow!("native block artifact missing"))?;
+            let receipt: CompilerResult = self.read_json(&ArtifactRef {
+                sha256: asset.sha256.clone(),
+                bytes: asset.bytes,
+            })?;
             checked(&receipt, &assignment)?;
             return Ok(receipt.markdown);
         }
@@ -185,18 +281,34 @@ impl CourseEngine<'_> {
             )
             .await
             .map_err(anyhow::Error::new)?;
-        let cost = if matches!(receipt.finish_reason.as_str(), "transport_unknown" | "response_limit")
-            && !matches!(self.runtime.store.production_pricing(&task.approval_id)?, PricingPolicy::NoProviderCharge { acknowledged: true, .. })
-        {
-            self.runtime.store.settle_cost(id, &request, None, receipt.usage.clone())?
+        let cost = if matches!(
+            receipt.finish_reason.as_str(),
+            "transport_unknown" | "response_limit"
+        ) && !matches!(
+            self.runtime.store.production_pricing(&task.approval_id)?,
+            PricingPolicy::NoProviderCharge {
+                acknowledged: true,
+                ..
+            }
+        ) {
+            self.runtime
+                .store
+                .settle_cost(id, &request, None, receipt.usage.clone())?
         } else {
-            self.runtime.store.settle_priced_cost(id, &request, receipt.usage.clone())?
+            self.runtime
+                .store
+                .settle_priced_cost(id, &request, receipt.usage.clone())?
         };
         liability.settled = true;
         let reference = self.publish_json(&receipt)?;
         if let Err(error) = checked(&receipt, &input.assignment_sha256) {
-            self.runtime.store.fail(id, &task.approval_id, &task.key, task.attempt,
-                serde_json::json!({"receipt":reference,"reason":error.to_string()}))?;
+            self.runtime.store.fail(
+                id,
+                &task.approval_id,
+                &task.key,
+                task.attempt,
+                serde_json::json!({"receipt":reference,"reason":error.to_string()}),
+            )?;
             return Err(error);
         }
         self.runtime.store.checkpoint(
@@ -408,36 +520,45 @@ impl CourseEngine<'_> {
                 let markdown = if block_task.status == TaskStatus::Completed {
                     self.replay_native_block(id, &block_task, &approval, plan, &inventory, index)?
                 } else {
-                    match self.native_block(
-                        id,
-                        &block_task,
-                        CompilerInput {
-                            config: saved()?,
-                            course_id: id.into(),
-                            revision: expected_revision,
-                            approval_id: approval_id.into(),
-                            plan: plan.clone(),
-                            evidence: evidence.clone(),
-                            source_hashes: hashes.clone(),
-                            source_content_sha256: digest.clone(),
-                            assignment_sha256: assignment,
-                            block_index: index,
-                            max_output_tokens,
-                        },
-                        &syllabus.provider,
-                        &saved,
-                        compiler,
-                        cancel.clone(),
-                    )
-                    .await {
+                    match self
+                        .native_block(
+                            id,
+                            &block_task,
+                            CompilerInput {
+                                config: saved()?,
+                                course_id: id.into(),
+                                revision: expected_revision,
+                                approval_id: approval_id.into(),
+                                plan: plan.clone(),
+                                evidence: evidence.clone(),
+                                source_hashes: hashes.clone(),
+                                source_content_sha256: digest.clone(),
+                                assignment_sha256: assignment,
+                                block_index: index,
+                                max_output_tokens,
+                            },
+                            &syllabus.provider,
+                            &saved,
+                            compiler,
+                            cancel.clone(),
+                        )
+                        .await
+                    {
                         Ok(markdown) => markdown,
                         Err(error) if error.is::<ContentRejection>() => {
                             // Content rejection is lesson-local, never a retry or fallback.
                             ensure!(!cancel.is_cancelled(), "course job cancelled");
-                            ensure!(self.runtime.store.cost_summary(id)?.unknown_count == 0,
-                                "provider usage unavailable; reconciliation required");
-                            self.runtime.store.interrupt(id, approval_id, &task.key, task.attempt,
-                                serde_json::json!({"reason":error.to_string()}))?;
+                            ensure!(
+                                self.runtime.store.cost_summary(id)?.unknown_count == 0,
+                                "provider usage unavailable; reconciliation required"
+                            );
+                            self.runtime.store.interrupt(
+                                id,
+                                approval_id,
+                                &task.key,
+                                task.attempt,
+                                serde_json::json!({"reason":error.to_string()}),
+                            )?;
                             continue 'lessons;
                         }
                         Err(error) => return Err(error),

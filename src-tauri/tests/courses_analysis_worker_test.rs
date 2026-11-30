@@ -145,8 +145,15 @@ print(json.dumps(dict(protocol=1,job_id=r['job_id'],task_id=r['task_id'],attempt
 "#;
     WorkerSupervisor::trusted_script(
         PathBuf::from("/usr/bin/python3"),
-        format!("SHORT_QUOTES={}\nREPAIR_TEST={}\nDIAGRAM_MODE={}\n{}", if short { "True" } else { "False" }, if repair { "True" } else { "False" }, diagram, script),
-    ).unwrap()
+        format!(
+            "SHORT_QUOTES={}\nREPAIR_TEST={}\nDIAGRAM_MODE={}\n{}",
+            if short { "True" } else { "False" },
+            if repair { "True" } else { "False" },
+            diagram,
+            script
+        ),
+    )
+    .unwrap()
 }
 #[tokio::test]
 async fn all_lessons_generate_upfront_and_completed_reads_and_replays_do_not_dispatch() {
@@ -301,15 +308,32 @@ async fn missing_selected_video_can_never_be_reported_complete() {
 async fn dropped_analysis_future_retains_unknown_submitted_liability() {
     let (_dir, r, c, _) = setup();
     // Unknown monetary liability applies to metered requests, not an explicitly free tariff.
-    let disclosure = r.store.analysis_disclosure(&c.id, c.revision, public_provider(&config()).unwrap()).unwrap();
-    let g = r.store.save_analysis_grant(&disclosure, AnalysisAuthorization {
-        source_fingerprint: disclosure.source_fingerprint.clone(),
-        provider_fingerprint: disclosure.provider.config_fingerprint.clone(),
-        budget: Budget { currency: "USD".into(), limit_micros: 1_000_000 },
-        accept_unknown_pricing: true,
-        allow_external_processing: true,
-        pricing: PricingPolicy::Metered { currency: "USD".into(), input_micros_per_million: 1_000_000, output_micros_per_million: 1_000_000, provenance: "Synthetic metered cancellation".into() },
-    }).unwrap();
+    let disclosure = r
+        .store
+        .analysis_disclosure(&c.id, c.revision, public_provider(&config()).unwrap())
+        .unwrap();
+    let g = r
+        .store
+        .save_analysis_grant(
+            &disclosure,
+            AnalysisAuthorization {
+                source_fingerprint: disclosure.source_fingerprint.clone(),
+                provider_fingerprint: disclosure.provider.config_fingerprint.clone(),
+                budget: Budget {
+                    currency: "USD".into(),
+                    limit_micros: 1_000_000,
+                },
+                accept_unknown_pricing: true,
+                allow_external_processing: true,
+                pricing: PricingPolicy::Metered {
+                    currency: "USD".into(),
+                    input_micros_per_million: 1_000_000,
+                    output_micros_per_million: 1_000_000,
+                    provenance: "Synthetic metered cancellation".into(),
+                },
+            },
+        )
+        .unwrap();
     let e = CourseEngine::new(&r);
     let w = WorkerSupervisor::trusted_script(
         PathBuf::from("/usr/bin/python3"),
@@ -330,35 +354,155 @@ async fn support_check_receives_retained_source_beyond_short_display_quotes() {
     let (_dir, r, c, g) = setup();
     let engine = CourseEngine::new(&r);
     let worker = worker_with_short_quotes(true);
-    let saved = engine.analyze_all(&c.id, &g, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    let saved = engine
+        .analyze_all(
+            &c.id,
+            &g,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     let provider = public_provider(&config()).unwrap();
-    let approval = engine.plan_approve(&c.id, saved.revision, &saved.fingerprint, &provider.config_fingerprint,
-        Budget { currency: "USD".into(), limit_micros: 0 },
-        PricingPolicy::NoProviderCharge { currency: "USD".into(), provenance: "Synthetic context fidelity test".into(), acknowledged: true },
-    ).unwrap();
-    let output = engine.generate_all(&c.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    let approval = engine
+        .plan_approve(
+            &c.id,
+            saved.revision,
+            &saved.fingerprint,
+            &provider.config_fingerprint,
+            Budget {
+                currency: "USD".into(),
+                limit_micros: 0,
+            },
+            PricingPolicy::NoProviderCharge {
+                currency: "USD".into(),
+                provenance: "Synthetic context fidelity test".into(),
+                acknowledged: true,
+            },
+        )
+        .unwrap();
+    let output = engine
+        .generate_all(
+            &c.id,
+            saved.revision,
+            &approval.id,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     assert_eq!(output.validation.state, ValidationState::Passed);
-    let lesson = engine.lesson_get(&c.id, saved.revision, "part_1_0").unwrap();
-    assert!(lesson.lesson.citations.iter().any(|citation| citation.quote.as_deref() == Some("late")));
+    let lesson = engine
+        .lesson_get(&c.id, saved.revision, "part_1_0")
+        .unwrap();
+    assert!(lesson
+        .lesson
+        .citations
+        .iter()
+        .any(|citation| citation.quote.as_deref() == Some("late")));
 }
 
 #[tokio::test]
 async fn pdf_quote_whitespace_is_restored_to_the_exact_retained_source() {
     let (_dir, r, c, _) = setup();
-    r.store.attach_source(&c.id, c.revision, SourceDraft { title: "PDF spacing".into(), kind: SourceKind::Pdf, origin: SourceOrigin::Local { display_name: "spacing.pdf".into() }, sha256: "b".repeat(64), bytes: 100, extractor_version: "fixture".into(), warnings: vec![] }, vec![SourceSection { ordinal: 0, locator: Locator::Pdf { page: 1 }, status: SectionStatus::Ready, text: "routing\n   lookup (route[1])".into() }]).unwrap();
+    r.store
+        .attach_source(
+            &c.id,
+            c.revision,
+            SourceDraft {
+                title: "PDF spacing".into(),
+                kind: SourceKind::Pdf,
+                origin: SourceOrigin::Local {
+                    display_name: "spacing.pdf".into(),
+                },
+                sha256: "b".repeat(64),
+                bytes: 100,
+                extractor_version: "fixture".into(),
+                warnings: vec![],
+            },
+            vec![SourceSection {
+                ordinal: 0,
+                locator: Locator::Pdf { page: 1 },
+                status: SectionStatus::Ready,
+                text: "routing\n   lookup (route[1])".into(),
+            }],
+        )
+        .unwrap();
     let current = r.store.get(&c.id).unwrap();
     let provider = public_provider(&config()).unwrap();
-    let disclosure = r.store.analysis_disclosure(&c.id, current.revision, provider.clone()).unwrap();
-    let pricing = PricingPolicy::NoProviderCharge { currency: "USD".into(), provenance: "Synthetic whitespace regression".into(), acknowledged: true };
-    let grant = r.store.save_analysis_grant(&disclosure, AnalysisAuthorization { source_fingerprint: disclosure.source_fingerprint.clone(), provider_fingerprint: provider.config_fingerprint.clone(), budget: Budget { currency: "USD".into(), limit_micros: 0 }, pricing: pricing.clone(), accept_unknown_pricing: true, allow_external_processing: true }).unwrap();
+    let disclosure = r
+        .store
+        .analysis_disclosure(&c.id, current.revision, provider.clone())
+        .unwrap();
+    let pricing = PricingPolicy::NoProviderCharge {
+        currency: "USD".into(),
+        provenance: "Synthetic whitespace regression".into(),
+        acknowledged: true,
+    };
+    let grant = r
+        .store
+        .save_analysis_grant(
+            &disclosure,
+            AnalysisAuthorization {
+                source_fingerprint: disclosure.source_fingerprint.clone(),
+                provider_fingerprint: provider.config_fingerprint.clone(),
+                budget: Budget {
+                    currency: "USD".into(),
+                    limit_micros: 0,
+                },
+                pricing: pricing.clone(),
+                accept_unknown_pricing: true,
+                allow_external_processing: true,
+            },
+        )
+        .unwrap();
     let engine = CourseEngine::new(&r);
     let worker = worker();
-    let saved = engine.analyze_all(&c.id, &grant, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    let saved = engine
+        .analyze_all(
+            &c.id,
+            &grant,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     let syllabus = engine.plan_get(&c.id).unwrap().syllabus.unwrap();
-    let approval = engine.plan_approve(&c.id, saved.revision, &saved.fingerprint, &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 0 }, pricing).unwrap();
-    let output = engine.generate_all(&c.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    let approval = engine
+        .plan_approve(
+            &c.id,
+            saved.revision,
+            &saved.fingerprint,
+            &provider.config_fingerprint,
+            Budget {
+                currency: "USD".into(),
+                limit_micros: 0,
+            },
+            pricing,
+        )
+        .unwrap();
+    let output = engine
+        .generate_all(
+            &c.id,
+            saved.revision,
+            &approval.id,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     assert_eq!(output.validation.state, ValidationState::Passed);
-    assert!(syllabus.lessons.iter().any(|plan| engine.lesson_get(&c.id, saved.revision, &plan.id).unwrap().lesson.citations.iter().any(|citation| citation.quote.as_deref() == Some("routing\n   lookup (route[1])"))));
+    assert!(syllabus.lessons.iter().any(|plan| engine
+        .lesson_get(&c.id, saved.revision, &plan.id)
+        .unwrap()
+        .lesson
+        .citations
+        .iter()
+        .any(|citation| citation.quote.as_deref() == Some("routing\n   lookup (route[1])"))));
 }
 
 #[tokio::test]
@@ -367,19 +511,102 @@ async fn targeted_content_repair_uses_feedback_and_preserves_completed_lessons()
     let (_dir, r, c, grant) = setup();
     let engine = CourseEngine::new(&r);
     let worker = worker_options(false, true, 0);
-    let saved = engine.analyze_all(&c.id, &grant, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    let saved = engine
+        .analyze_all(
+            &c.id,
+            &grant,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     let provider = public_provider(&config()).unwrap();
-    let approval = engine.plan_approve(&c.id, saved.revision, &saved.fingerprint, &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 0 }, PricingPolicy::NoProviderCharge { currency: "USD".into(), provenance: "Synthetic content-repair regression".into(), acknowledged: true }).unwrap();
-    let job = r.store.start_job(&c.id, saved.revision, "generation", Some(approval.id.clone()), JobAction::Generation { approval_id: approval.id.clone() }).unwrap();
-    assert!(engine.generate_all(&c.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.is_err());
-    r.store.finish_job(&c.id, &job.id, JobState::Failed, Some("Synthetic unsupported content".into()), None, None).unwrap();
+    let approval = engine
+        .plan_approve(
+            &c.id,
+            saved.revision,
+            &saved.fingerprint,
+            &provider.config_fingerprint,
+            Budget {
+                currency: "USD".into(),
+                limit_micros: 0,
+            },
+            PricingPolicy::NoProviderCharge {
+                currency: "USD".into(),
+                provenance: "Synthetic content-repair regression".into(),
+                acknowledged: true,
+            },
+        )
+        .unwrap();
+    let job = r
+        .store
+        .start_job(
+            &c.id,
+            saved.revision,
+            "generation",
+            Some(approval.id.clone()),
+            JobAction::Generation {
+                approval_id: approval.id.clone(),
+            },
+        )
+        .unwrap();
+    assert!(engine
+        .generate_all(
+            &c.id,
+            saved.revision,
+            &approval.id,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new()
+        )
+        .await
+        .is_err());
+    r.store
+        .finish_job(
+            &c.id,
+            &job.id,
+            JobState::Failed,
+            Some("Synthetic unsupported content".into()),
+            None,
+            None,
+        )
+        .unwrap();
     let completed = lesson_task_key("part_0_0");
-    assert_eq!(r.store.get_task(&c.id, &completed).unwrap().status, TaskStatus::Completed);
-    r.store.restart_production_job(&c.id, saved.revision, &job.id, Some(&lesson_task_key("part_1_0"))).unwrap();
-    let output = engine.generate_all(&c.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+    assert_eq!(
+        r.store.get_task(&c.id, &completed).unwrap().status,
+        TaskStatus::Completed
+    );
+    r.store
+        .restart_production_job(
+            &c.id,
+            saved.revision,
+            &job.id,
+            Some(&lesson_task_key("part_1_0")),
+        )
+        .unwrap();
+    let output = engine
+        .generate_all(
+            &c.id,
+            saved.revision,
+            &approval.id,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap();
     assert_eq!(output.validation.state, ValidationState::Passed);
     assert_eq!(r.store.get_task(&c.id, &completed).unwrap().attempt, 1);
-    assert_eq!(r.store.costs_get(&c.id, saved.revision).unwrap().iter().filter(|cost| cost.task_key == completed).count(), 1);
+    assert_eq!(
+        r.store
+            .costs_get(&c.id, saved.revision)
+            .unwrap()
+            .iter()
+            .filter(|cost| cost.task_key == completed)
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -388,27 +615,93 @@ async fn citation_metadata_uses_retained_source_and_rejects_foreign_references()
         let (_dir, r, c, grant) = setup();
         let engine = CourseEngine::new(&r);
         let worker = worker_options(false, false, mode);
-        let saved = engine.analyze_all(&c.id, &grant, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap();
+        let saved = engine
+            .analyze_all(
+                &c.id,
+                &grant,
+                || Ok(config()),
+                &worker,
+                ProbeCancellation::new(),
+            )
+            .await
+            .unwrap();
         let syllabus = engine.plan_get(&c.id).unwrap().syllabus.unwrap();
         let provider = public_provider(&config()).unwrap();
-        let approval = engine.plan_approve(&c.id, saved.revision, &saved.fingerprint, &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 0 }, PricingPolicy::NoProviderCharge { currency: "USD".into(), provenance: "Synthetic optional quote assurance test".into(), acknowledged: true }).unwrap();
-        let result = engine.generate_all(&c.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await;
-        if mode == 2 || mode == 6 || mode == 7 { assert!(result.is_err(), "Foreign sources must remain rejected"); continue; }
-        assert_eq!(result.unwrap().validation.state, ValidationState::Passed);
-        let lesson = engine.lesson_get(&c.id, saved.revision, &syllabus.lessons[0].id).unwrap().lesson;
-        if mode == 1 || mode == 5 {
-            let citation = if mode == 1 { &lesson.diagrams[0].citations[0] } else { &lesson.worked_examples[0].citations[0] };
-            assert!(citation.quote.is_none());
-            assert!(lesson.limitations.iter().any(|message| message.contains("unverifiable supporting quotation")));
-        } else if mode == 4 {
-            assert!(lesson.limitations.iter().any(|message| message.contains("navigation excerpt")));
-            assert_eq!(lesson.citations.len(), syllabus.lessons[0].evidence_ids.len());
-            assert!(lesson.citations.iter().all(|citation| !citation.quote.as_deref().unwrap().contains("unverifiable")));
-        } else {
-            assert!(lesson.limitations.iter().any(|message| message.contains("redundant quotation")));
-            assert_eq!(lesson.citations.len(), syllabus.lessons[0].evidence_ids.len());
+        let approval = engine
+            .plan_approve(
+                &c.id,
+                saved.revision,
+                &saved.fingerprint,
+                &provider.config_fingerprint,
+                Budget {
+                    currency: "USD".into(),
+                    limit_micros: 0,
+                },
+                PricingPolicy::NoProviderCharge {
+                    currency: "USD".into(),
+                    provenance: "Synthetic optional quote assurance test".into(),
+                    acknowledged: true,
+                },
+            )
+            .unwrap();
+        let result = engine
+            .generate_all(
+                &c.id,
+                saved.revision,
+                &approval.id,
+                || Ok(config()),
+                &worker,
+                ProbeCancellation::new(),
+            )
+            .await;
+        if mode == 2 || mode == 6 || mode == 7 {
+            assert!(result.is_err(), "Foreign sources must remain rejected");
+            continue;
         }
-        assert!(lesson.citations.iter().all(|citation| citation.quote.is_some()));
+        assert_eq!(result.unwrap().validation.state, ValidationState::Passed);
+        let lesson = engine
+            .lesson_get(&c.id, saved.revision, &syllabus.lessons[0].id)
+            .unwrap()
+            .lesson;
+        if mode == 1 || mode == 5 {
+            let citation = if mode == 1 {
+                &lesson.diagrams[0].citations[0]
+            } else {
+                &lesson.worked_examples[0].citations[0]
+            };
+            assert!(citation.quote.is_none());
+            assert!(lesson
+                .limitations
+                .iter()
+                .any(|message| message.contains("unverifiable supporting quotation")));
+        } else if mode == 4 {
+            assert!(lesson
+                .limitations
+                .iter()
+                .any(|message| message.contains("navigation excerpt")));
+            assert_eq!(
+                lesson.citations.len(),
+                syllabus.lessons[0].evidence_ids.len()
+            );
+            assert!(lesson.citations.iter().all(|citation| !citation
+                .quote
+                .as_deref()
+                .unwrap()
+                .contains("unverifiable")));
+        } else {
+            assert!(lesson
+                .limitations
+                .iter()
+                .any(|message| message.contains("redundant quotation")));
+            assert_eq!(
+                lesson.citations.len(),
+                syllabus.lessons[0].evidence_ids.len()
+            );
+        }
+        assert!(lesson
+            .citations
+            .iter()
+            .all(|citation| citation.quote.is_some()));
     }
 }
 

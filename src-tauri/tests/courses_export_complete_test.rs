@@ -108,7 +108,9 @@ fn complete_portable_export_has_literal_prose_attribution_navigation_manifest() 
     assert!(html.contains("source.pdf"));
     assert!(html.contains("&quot;page&quot;:7"));
     assert!(html.contains("bounded exact excerpt"));
-    let sources_start = html.find("<details class=\"course-sources\">").expect("Sources must be collapsed by default");
+    let sources_start = html
+        .find("<details class=\"course-sources\">")
+        .expect("Sources must be collapsed by default");
     let sources = &html[sources_start..];
     let sources_end = sources.find("</details>").unwrap();
     assert!(sources[..sources_end].contains("<summary>Sources and evidence</summary>"));

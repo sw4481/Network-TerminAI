@@ -310,20 +310,37 @@ impl CourseStore {
         // An explicitly retried lesson may repair a rejected support check.
         // Preserve that exact report and restart only its stopped dependent.
         let repair = retry.and_then(|selected| {
-            approved.plan.get("lessons")?.as_array()?.iter().find_map(|lesson| {
-                let id = lesson.get("id")?.as_str()?;
-                let lesson_key = crate::courses::engine::lesson_task_key(id);
-                if selected != lesson_key.as_str() { return None; }
-                let support_key = crate::courses::engine::support_task_key(id);
-                let support = tasks.iter().find(|task| task.key == support_key
-                    && task.approval_id == approval && task.status == TaskStatus::Failed)?;
-                let result = support.result.as_ref()?;
-                if result.get("reason")?.as_str()? != "unsupported content" { return None; }
-                Some((lesson_key, support_key, result.get("support_report")?.clone()))
-            })
+            approved
+                .plan
+                .get("lessons")?
+                .as_array()?
+                .iter()
+                .find_map(|lesson| {
+                    let id = lesson.get("id")?.as_str()?;
+                    let lesson_key = crate::courses::engine::lesson_task_key(id);
+                    if selected != lesson_key.as_str() {
+                        return None;
+                    }
+                    let support_key = crate::courses::engine::support_task_key(id);
+                    let support = tasks.iter().find(|task| {
+                        task.key == support_key
+                            && task.approval_id == approval
+                            && task.status == TaskStatus::Failed
+                    })?;
+                    let result = support.result.as_ref()?;
+                    if result.get("reason")?.as_str()? != "unsupported content" {
+                        return None;
+                    }
+                    Some((
+                        lesson_key,
+                        support_key,
+                        result.get("support_report")?.clone(),
+                    ))
+                })
         });
         if let Some((_, _, report)) = &repair {
-            let reference: crate::courses::engine::ArtifactRef = serde_json::from_value(report.clone())?;
+            let reference: crate::courses::engine::ArtifactRef =
+                serde_json::from_value(report.clone())?;
             reference.validate()?;
             ensure!(reference.bytes <= 256 * 1024, "repair report exceeds bound");
         }
@@ -351,8 +368,17 @@ impl CourseStore {
                             .filter_map(|l| l.get("id").and_then(Value::as_str))
                             .any(|lesson| {
                                 (t.key == crate::courses::engine::lesson_task_key(lesson)
-                                    && retry == Some(crate::courses::engine::support_task_key(lesson).as_str()))
-                                    || (0..3).any(|index| t.key == crate::courses::engine::compiler_task_key(lesson, index))
+                                    && retry
+                                        == Some(
+                                            crate::courses::engine::support_task_key(lesson)
+                                                .as_str(),
+                                        ))
+                                    || (0..3).any(|index| {
+                                        t.key
+                                            == crate::courses::engine::compiler_task_key(
+                                                lesson, index,
+                                            )
+                                    })
                             })
                     })
                 && t.checkpoint
@@ -391,7 +417,9 @@ impl CourseStore {
                 write_task(&tx, &t)?;
                 continue;
             }
-            let dependent_repair = repair.as_ref().is_some_and(|(_, dependent, _)| dependent == &t.key);
+            let dependent_repair = repair
+                .as_ref()
+                .is_some_and(|(_, dependent, _)| dependent == &t.key);
             if retry != Some(t.key.as_str()) && !dependent_repair {
                 ensure!(
                     t.status == TaskStatus::Interrupted

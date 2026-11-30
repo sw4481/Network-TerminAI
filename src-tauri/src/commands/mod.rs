@@ -517,8 +517,12 @@ impl AppState {
         }
         let attention = Arc::new(crate::attention::AttentionManager::new());
         match self::attention::read_response_preview_preference(&db_arc.lock()) {
-            Ok(enabled) => { attention.set_response_previews_enabled(enabled); }
-            Err(_) => tracing::warn!("Response preview preference unavailable; previews remain disabled"),
+            Ok(enabled) => {
+                attention.set_response_previews_enabled(enabled);
+            }
+            Err(_) => {
+                tracing::warn!("Response preview preference unavailable; previews remain disabled")
+            }
         }
         match self::attention::read_enabled_preference(&db_arc.lock()) {
             Ok(true) => {

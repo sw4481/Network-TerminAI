@@ -230,9 +230,30 @@ impl CourseRuntime {
         };
         tauri::async_runtime::spawn(async move {
             let result = run(running.runtime.clone(), cancel.clone()).await;
-            let (state,error,result,output)=match result {
-                Ok((result,output))=>(if output.as_ref().is_some_and(|o|!o.missing_outputs.is_empty()||o.validation.state!=ValidationState::Passed){JobState::NeedsReview}else{JobState::Completed},None,Some(result),output),
-                Err(error)=>(if cancel.is_cancelled(){JobState::Cancelled}else{JobState::Failed},Some(safe_job_error(&error).into()),None,None),
+            let (state, error, result, output) = match result {
+                Ok((result, output)) => (
+                    if output.as_ref().is_some_and(|o| {
+                        !o.missing_outputs.is_empty()
+                            || o.validation.state != ValidationState::Passed
+                    }) {
+                        JobState::NeedsReview
+                    } else {
+                        JobState::Completed
+                    },
+                    None,
+                    Some(result),
+                    output,
+                ),
+                Err(error) => (
+                    if cancel.is_cancelled() {
+                        JobState::Cancelled
+                    } else {
+                        JobState::Failed
+                    },
+                    Some(safe_job_error(&error).into()),
+                    None,
+                    None,
+                ),
             };
             let _ = running.runtime.store.finish_job(
                 &running.job.course_id,
@@ -333,7 +354,14 @@ impl CourseRuntime {
         let costs = self.store.cost_summary(id)?;
         if costs.unknown_count > 0
             || costs.held_micros > 0
-            || self.store.costs_get(id, c.revision)?.iter().any(|e|matches!(e.state, super::store::CostState::Held | super::store::CostState::Submitted | super::store::CostState::Unknown))
+            || self.store.costs_get(id, c.revision)?.iter().any(|e| {
+                matches!(
+                    e.state,
+                    super::store::CostState::Held
+                        | super::store::CostState::Submitted
+                        | super::store::CostState::Unknown
+                )
+            })
             || costs.remaining_micros.is_some_and(|v| v < 0)
         {
             missing.push("cost_liability_requires_reconciliation_or_amended_budget".into());
@@ -341,7 +369,10 @@ impl CourseRuntime {
         for asset in &assets {
             self.assets.verify(&asset.artifact.artifact())?;
         }
-        ensure!(self.store.lesson_review_version(id, c.revision)? == review_version, "Lesson reviews changed during readiness snapshot; refresh");
+        ensure!(
+            self.store.lesson_review_version(id, c.revision)? == review_version,
+            "Lesson reviews changed during readiness snapshot; refresh"
+        );
         Ok(Some(CourseOutput {
             schema_version: 1,
             course_id: id.into(),
@@ -413,8 +444,10 @@ impl CourseRuntime {
             )
         }) {
             job.state.name()
-        } else if outputs.as_ref().is_some_and(|o| o.validation.state == ValidationState::NeedsReview
-            && o.assets.iter().any(|asset| asset.role == AssetRole::Lesson)) {
+        } else if outputs.as_ref().is_some_and(|o| {
+            o.validation.state == ValidationState::NeedsReview
+                && o.assets.iter().any(|asset| asset.role == AssetRole::Lesson)
+        }) {
             "needs_review"
         } else if course.plan.is_some() {
             "awaiting_approval"
@@ -425,8 +458,11 @@ impl CourseRuntime {
         if costs.unknown_count > 0 {
             blockers.push("Unknown submitted provider liability blocks further billable dispatch; duplicate-charge acknowledgement is not reconciliation.".into());
         }
-        let content_approval_bound = course.active_approval_id.as_ref()
-            .map(|approval| self.store.approval(approval)).transpose()?
+        let content_approval_bound = course
+            .active_approval_id
+            .as_ref()
+            .map(|approval| self.store.approval(approval))
+            .transpose()?
             .is_some_and(|approval| approval.source_content_sha256.is_some());
         Ok(CourseDetail {
             content_approval_bound,
@@ -493,7 +529,14 @@ impl CourseRuntime {
         overwrite: bool,
         allow_incomplete: bool,
     ) -> Result<super::export::ExportResult> {
-        self.export_to_directory_with_presentation(id, revision, parent, overwrite, allow_incomplete, super::export::ExportPresentation::Pages)
+        self.export_to_directory_with_presentation(
+            id,
+            revision,
+            parent,
+            overwrite,
+            allow_incomplete,
+            super::export::ExportPresentation::Pages,
+        )
     }
 
     pub fn export_to_directory_with_presentation(
@@ -505,7 +548,10 @@ impl CourseRuntime {
         allow_incomplete: bool,
         presentation: super::export::ExportPresentation,
     ) -> Result<super::export::ExportResult> {
-        let _slot = self.active_job.try_lock().map_err(|_|anyhow::anyhow!("finish the active course operation before exporting"))?;
+        let _slot = self
+            .active_job
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("finish the active course operation before exporting"))?;
         ensure!(
             parent.is_absolute() && parent.is_dir(),
             "select an existing export parent folder"
@@ -516,10 +562,20 @@ impl CourseRuntime {
         let (output, lessons, media, evidence) = self.export_snapshot(id)?;
         let mut reviews = Vec::new();
         for lesson in &lessons {
-            if let Some(review) = CourseEngine::new(self).lesson_get(id, revision, &lesson.id)?.review { reviews.push(review); }
+            if let Some(review) = CourseEngine::new(self)
+                .lesson_get(id, revision, &lesson.id)?
+                .review
+            {
+                reviews.push(review);
+            }
         }
         let current = self.store.get(id)?;
-        ensure!(current.revision == output.revision && current.active_approval_id.as_deref() == Some(output.approval_id.as_str()) && current.fingerprint == output.fingerprint, "Course changed before export");
+        ensure!(
+            current.revision == output.revision
+                && current.active_approval_id.as_deref() == Some(output.approval_id.as_str())
+                && current.fingerprint == output.fingerprint,
+            "Course changed before export"
+        );
         let destination = parent.join(format!("course-{}-r{}", c.id, revision));
         super::export::export_course_with_presentation(
             &self.assets,

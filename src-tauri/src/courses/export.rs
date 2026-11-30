@@ -70,7 +70,17 @@ pub fn export_course_with_evidence(
     overwrite: bool,
     allow_incomplete: bool,
 ) -> Result<ExportResult> {
-    export_course_with_reviews(assets, output, lessons, media, evidence, &[], destination, overwrite, allow_incomplete)
+    export_course_with_reviews(
+        assets,
+        output,
+        lessons,
+        media,
+        evidence,
+        &[],
+        destination,
+        overwrite,
+        allow_incomplete,
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -82,10 +92,10 @@ pub enum ExportPresentation {
     Both,
 }
 
-#[path = "export_slides.rs"]
-mod slides;
 #[path = "export_citations.rs"]
 mod citation_labels;
+#[path = "export_slides.rs"]
+mod slides;
 
 pub fn export_course_with_reviews(
     assets: &ArtifactStore,
@@ -98,7 +108,18 @@ pub fn export_course_with_reviews(
     overwrite: bool,
     allow_incomplete: bool,
 ) -> Result<ExportResult> {
-    export_course_with_presentation(assets, output, lessons, media, evidence, reviews, destination, overwrite, allow_incomplete, ExportPresentation::Pages)
+    export_course_with_presentation(
+        assets,
+        output,
+        lessons,
+        media,
+        evidence,
+        reviews,
+        destination,
+        overwrite,
+        allow_incomplete,
+        ExportPresentation::Pages,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -131,11 +152,17 @@ pub fn export_course_with_presentation(
         "Export exceeds item limits"
     );
     let mut review_ids = BTreeSet::new();
-    ensure!(reviews.len() <= lessons.len() && reviews.iter().all(|r| {
-        r.target.course_id == output.course_id && r.target.revision == output.revision
-            && r.target.approval_id == output.approval_id && r.reviewer == "local_operator"
-            && review_ids.insert(r.target.lesson_id.clone())
-    }), "Foreign or duplicate lesson review");
+    ensure!(
+        reviews.len() <= lessons.len()
+            && reviews.iter().all(|r| {
+                r.target.course_id == output.course_id
+                    && r.target.revision == output.revision
+                    && r.target.approval_id == output.approval_id
+                    && r.reviewer == "local_operator"
+                    && review_ids.insert(r.target.lesson_id.clone())
+            }),
+        "Foreign or duplicate lesson review"
+    );
     let mut missing = output.missing_outputs.clone();
     if output.validation.state != ValidationState::Passed {
         missing.push("validation_requires_review".into());
@@ -165,7 +192,10 @@ pub fn export_course_with_presentation(
         ids.len() == lessons.len() && media.iter().all(|m| ids.contains(m.lesson_id.as_str())),
         "Duplicate or foreign lesson/media"
     );
-    ensure!(review_ids.iter().all(|id| ids.contains(id.as_str())), "Review lesson not supplied");
+    ensure!(
+        review_ids.iter().all(|id| ids.contains(id.as_str())),
+        "Review lesson not supplied"
+    );
     let media_ids: BTreeSet<_> = media.iter().map(|m| m.lesson_id.as_str()).collect();
     ensure!(media_ids.len() == media.len(), "Duplicate media");
     for asset in &output.assets {
@@ -251,40 +281,68 @@ pub fn export_course_with_presentation(
             "[Course](index.md)\n\n# {}\n\n",
             escape_markdown(&lesson.title)
         );
-        let review = reviews.iter().find(|r|r.target.lesson_id == lesson.id);
+        let review = reviews.iter().find(|r| r.target.lesson_id == lesson.id);
         if let Some(review) = review {
-            ensure!(review.target.lesson_sha256 == asset.artifact.sha256, "Review belongs to different lesson content");
+            ensure!(
+                review.target.lesson_sha256 == asset.artifact.sha256,
+                "Review belongs to different lesson content"
+            );
         }
         if lesson.prompt_version == "courses-native-1" {
-            if let Some(review) = review.filter(|r|r.decision == super::store::ReviewDecision::Accepted) {
+            if let Some(review) =
+                review.filter(|r| r.decision == super::store::ReviewDecision::Accepted)
+            {
                 let label = format!("Source reviewed by local operator at {}. This records explicit source comparison, not automated factual certification.",review.created_at);
-                body.push_str(&format!("<p>{}</p>",escape_html(&label)));
-                md.push_str(&format!("{}\n\n",escape_markdown(&label)));
+                body.push_str(&format!("<p>{}</p>", escape_html(&label)));
+                md.push_str(&format!("{}\n\n", escape_markdown(&label)));
             } else {
-                missing.push(format!("{}:support_review",lesson.id));
+                missing.push(format!("{}:support_review", lesson.id));
                 body.push_str("<p>UNVERIFIED DRAFT — source review or correction is required.</p>");
                 md.push_str("UNVERIFIED DRAFT — source review or correction is required.\n\n");
             }
         }
-        let citations: Vec<_> = lesson.citations.iter()
+        let citations: Vec<_> = lesson
+            .citations
+            .iter()
             .chain(lesson.worked_examples.iter().flat_map(|e| &e.citations))
             .chain(lesson.diagrams.iter().flat_map(|d| &d.citations))
-            .chain(media.iter().filter(|m| m.lesson_id == lesson.id).flat_map(|m| &m.citations))
+            .chain(
+                media
+                    .iter()
+                    .filter(|m| m.lesson_id == lesson.id)
+                    .flat_map(|m| &m.citations),
+            )
             .collect();
         let labels = citation_labels::Labels::new(&citations);
         let reading_page = format!("{name}.html");
         let mut sections = Vec::new();
         let mut prose = |title: &str, text: &str, markdown: bool, references: bool| {
-            sections.push((title.to_owned(), if references { labels.prose(text, citation_labels::Format::Plain, "") } else { text.to_owned() }, markdown));
+            sections.push((
+                title.to_owned(),
+                if references {
+                    labels.prose(text, citation_labels::Format::Plain, "")
+                } else {
+                    text.to_owned()
+                },
+                markdown,
+            ));
             body.push_str(&format!(
                 "<h2>{}</h2><pre>{}</pre>",
                 escape_html(title),
-                if references { labels.prose(text, citation_labels::Format::Html, "") } else { escape_html(text) }
+                if references {
+                    labels.prose(text, citation_labels::Format::Html, "")
+                } else {
+                    escape_html(text)
+                }
             ));
             md.push_str(&format!(
                 "## {}\n\n{}\n\n",
                 escape_markdown(title),
-                if references { labels.prose(text, citation_labels::Format::Markdown, &reading_page) } else { escape_markdown(text) }
+                if references {
+                    labels.prose(text, citation_labels::Format::Markdown, &reading_page)
+                } else {
+                    escape_markdown(text)
+                }
             ));
         };
         prose("Objectives", &lesson.objectives.join("\n"), false, true);
@@ -316,9 +374,15 @@ pub fn export_course_with_presentation(
             ("Conflicts", &lesson.conflicts),
             ("Limitations", &lesson.limitations),
         ] {
-            let entries: Vec<_> = entries.iter().filter(|text| {
-                !(title == "Limitations" && lesson.prompt_version == "courses-native-1" && citation_labels::generic_draft(text))
-            }).map(String::as_str).collect();
+            let entries: Vec<_> = entries
+                .iter()
+                .filter(|text| {
+                    !(title == "Limitations"
+                        && lesson.prompt_version == "courses-native-1"
+                        && citation_labels::generic_draft(text))
+                })
+                .map(String::as_str)
+                .collect();
             if !entries.is_empty() {
                 prose(title, &entries.join("\n"), false, true);
             }
@@ -335,16 +399,16 @@ pub fn export_course_with_presentation(
             );
             let quotes = source_quotes.entry(&citation.evidence_id).or_default();
             if let Some(quote) = citation.quote.as_deref() {
-                if !quotes.contains(&quote) { quotes.push(quote); }
+                if !quotes.contains(&quote) {
+                    quotes.push(quote);
+                }
             }
         }
         for (index, evidence_id) in labels.ids.iter().enumerate() {
             let source_number = index + 1;
-            let resolved = attribution
-                .get(evidence_id.as_str())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Resolved revision citation attribution required")
-                })?;
+            let resolved = attribution.get(evidence_id.as_str()).ok_or_else(|| {
+                anyhow::anyhow!("Resolved revision citation attribution required")
+            })?;
             let origin = match &resolved.origin {
                 SourceOrigin::Local { display_name } => display_name.as_str(),
                 SourceOrigin::Web { display_url, .. } => display_url.as_str(),
@@ -355,8 +419,12 @@ pub fn export_course_with_presentation(
                 origin,
                 serde_json::to_string(&resolved.locator)?,
                 serde_json::to_string(&resolved.warnings)?,
-                source_quotes.get(evidence_id.as_str()).into_iter().flatten()
-                    .map(|quote| format!("\nExact excerpt: {quote}")).collect::<String>()
+                source_quotes
+                    .get(evidence_id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .map(|quote| format!("\nExact excerpt: {quote}"))
+                    .collect::<String>()
             );
             source_html.push_str(&format!("<details id=\"source-{source_number}\"><summary>Source {source_number} — {}</summary><pre>{}</pre><details><summary>Technical details</summary><pre>Evidence ID: {}</pre></details></details>", escape_html(&resolved.source_title), escape_html(&text), escape_html(evidence_id)));
             md.push_str(&format!("## Source\n\n[Source {source_number}]({reading_page}#source-{source_number})\n\n{}\n\n", escape_markdown(&text)));
@@ -429,11 +497,30 @@ pub fn export_course_with_presentation(
                     None => "UNVERIFIED DRAFT — needs source review.".to_owned(),
                 }
             } else {
-                "Historical saved lesson validation; not re-certified by the native compiler.".to_owned()
+                "Historical saved lesson validation; not re-certified by the native compiler."
+                    .to_owned()
             };
-            let provenance = format!("Course {} · revision {} · lesson {} · SHA-256 {}", output.course_id, output.revision, lesson.id, asset.artifact.sha256);
-            add_file(&mut files, format!("{name}.slides.html"), slides::render(&lesson.title, &name, &sections, &source_html, &status, &provenance, &labels.controls(&reading_page)).into_bytes())?;
-            body.push_str(&format!("<p><a href=\"{name}.slides.html\">Slides — derived presentation</a></p>"));
+            let provenance = format!(
+                "Course {} · revision {} · lesson {} · SHA-256 {}",
+                output.course_id, output.revision, lesson.id, asset.artifact.sha256
+            );
+            add_file(
+                &mut files,
+                format!("{name}.slides.html"),
+                slides::render(
+                    &lesson.title,
+                    &name,
+                    &sections,
+                    &source_html,
+                    &status,
+                    &provenance,
+                    &labels.controls(&reading_page),
+                )
+                .into_bytes(),
+            )?;
+            body.push_str(&format!(
+                "<p><a href=\"{name}.slides.html\">Slides — derived presentation</a></p>"
+            ));
         }
         add_file(
             &mut files,

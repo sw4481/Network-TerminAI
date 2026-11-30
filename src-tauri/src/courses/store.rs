@@ -25,13 +25,13 @@ pub use sources::{
 mod crawl;
 #[path = "store/learning.rs"]
 mod learning;
-#[path = "store/workspace.rs"]
-mod workspace;
 #[path = "store/reviews.rs"]
 mod reviews;
-pub use reviews::{LessonReview, ReviewDecision, ReviewRequest, ReviewTarget};
+#[path = "store/workspace.rs"]
+mod workspace;
 pub use crawl::{CrawlPage, CrawlPlan, CrawlStatus, CRAWL_BUDGET};
 pub use learning::{AnalysisAuthorization, AnalysisDisclosure, AnalysisGrant};
+pub use reviews::{LessonReview, ReviewDecision, ReviewRequest, ReviewTarget};
 
 const MAX_JSON: usize = 256 * 1024;
 // Two payloads plus bounded UUIDs/key must fit a single MAX_JSON task record.
@@ -303,7 +303,10 @@ impl CourseStore {
             c.revision == expected_revision && c.fingerprint == expected_fingerprint,
             "course revision or fingerprint changed"
         );
-        let approval = c.active_approval_id.as_deref().context("approved revision required for rebuild")?;
+        let approval = c
+            .active_approval_id
+            .as_deref()
+            .context("approved revision required for rebuild")?;
         active(&tx, &c, approval)?;
         let busy: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM course_workspace_jobs WHERE state IN ('running','cancelling'))",
@@ -314,15 +317,24 @@ impl CourseStore {
             "SELECT EXISTS(SELECT 1 FROM course_costs WHERE course_id=?1 AND state IN ('held','submitted','unknown') UNION ALL SELECT 1 FROM course_analysis_costs WHERE course_id=?1 AND state IN ('held','submitted','unknown'))",
             [id], |row| row.get(0),
         )?;
-        ensure!(!liability, "reconcile outstanding requests before rebuilding");
+        ensure!(
+            !liability,
+            "reconcile outstanding requests before rebuilding"
+        );
         let has_sources: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM course_revision_sources WHERE course_id=?1 AND revision=?2)",
             params![id, c.revision], |row| row.get(0),
         )?;
         ensure!(has_sources, "retained sources required for rebuild");
         let previous_revision = c.revision;
-        c.revision = c.revision.checked_add(1).context("course revision exhausted")?;
-        ensure!(c.revision <= 9_007_199_254_740_991, "course revision exceeds safe integer bound");
+        c.revision = c
+            .revision
+            .checked_add(1)
+            .context("course revision exhausted")?;
+        ensure!(
+            c.revision <= 9_007_199_254_740_991,
+            "course revision exceeds safe integer bound"
+        );
         c.plan = None;
         c.fingerprint.clear();
         c.active_approval_id = None;
@@ -502,7 +514,10 @@ impl CourseStore {
                     continue;
                 }
                 if t.key.starts_with("compiler_") {
-                    let mut checkpoint = t.checkpoint.clone().unwrap_or_else(|| serde_json::json!({}));
+                    let mut checkpoint = t
+                        .checkpoint
+                        .clone()
+                        .unwrap_or_else(|| serde_json::json!({}));
                     checkpoint["copied_from"] = serde_json::json!({"approval_id":t.approval_id,"revision":t.revision,"task_key":t.key,"attempt":t.attempt});
                     t.checkpoint = Some(checkpoint);
                 }
@@ -525,18 +540,38 @@ impl CourseStore {
         let c = course(&conn, id)?;
         let approval = active(&conn, &c, approval_id)?;
         let expected = approval.source_content_sha256.context("Native compilation requires a new explicit content-bound production approval; existing completed lessons are preserved")?;
-        ensure!(expected == learning::content_fingerprint(&conn, id, c.revision)?, "retained source content changed after approval");
+        ensure!(
+            expected == learning::content_fingerprint(&conn, id, c.revision)?,
+            "retained source content changed after approval"
+        );
         Ok(expected)
     }
     /// Historical native drafts bind their own immutable approval, not whichever
     /// revision is currently active. Legacy Passed readers do not require this.
-    pub fn verify_revision_content(&self, id: &str, revision: i64, approval_id: &str) -> Result<()> {
+    pub fn verify_revision_content(
+        &self,
+        id: &str,
+        revision: i64,
+        approval_id: &str,
+    ) -> Result<()> {
         let conn = self.conn.lock();
-        let body: String = conn.query_row("SELECT body FROM course_approvals WHERE id=?1", [approval_id], |r| r.get(0))?;
+        let body: String = conn.query_row(
+            "SELECT body FROM course_approvals WHERE id=?1",
+            [approval_id],
+            |r| r.get(0),
+        )?;
         let approval: Approval = serde_json::from_str(&body)?;
-        ensure!(approval.course_id == id && approval.revision == revision, "native draft approval ownership differs");
-        let expected = approval.source_content_sha256.context("native draft lacks a content-bound approval")?;
-        ensure!(expected == learning::content_fingerprint(&conn, id, revision)?, "retained source content changed after approval");
+        ensure!(
+            approval.course_id == id && approval.revision == revision,
+            "native draft approval ownership differs"
+        );
+        let expected = approval
+            .source_content_sha256
+            .context("native draft lacks a content-bound approval")?;
+        ensure!(
+            expected == learning::content_fingerprint(&conn, id, revision)?,
+            "retained source content changed after approval"
+        );
         Ok(())
     }
     pub fn approval(&self, id: &str) -> Result<Approval> {

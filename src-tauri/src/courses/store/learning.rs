@@ -80,8 +80,19 @@ fn inventory(conn: &Connection, id: &str, revision: i64) -> Result<BTreeMap<Stri
 /// Kept separate from the historical source-ID analysis fingerprint.
 pub(super) fn content_fingerprint(conn: &Connection, id: &str, revision: i64) -> Result<String> {
     let mut stmt = conn.prepare("SELECT s.source_id,s.ordinal,s.body FROM course_sections s JOIN course_revision_sources r ON r.source_id=s.source_id WHERE r.course_id=?1 AND r.revision=?2 ORDER BY s.source_id,s.ordinal")?;
-    let records = stmt.query_map(params![id, revision], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&records)?)))
+    let records = stmt
+        .query_map(params![id, revision], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&records)?)
+    ))
 }
 fn fingerprint(conn: &Connection, id: &str, revision: i64) -> Result<String> {
     let mut stmt = conn.prepare("SELECT source_id FROM course_revision_sources WHERE course_id=?1 AND revision=?2 ORDER BY source_id")?;

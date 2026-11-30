@@ -154,7 +154,10 @@ async fn run(provider: &str) {
         let costs = runtime.store.costs_get(&c.id, c.revision).unwrap();
         assert_eq!(costs.len(), 10, "no implicit retry");
         assert!(costs.iter().all(|e| e.state == CostState::Known));
-        let entry = costs.iter().find(|e| e.task_key == "plan_roles_v1_4").unwrap();
+        let entry = costs
+            .iter()
+            .find(|e| e.task_key == "plan_roles_v1_4")
+            .unwrap();
         assert_eq!(entry.attempt, 1);
         assert_eq!(entry.usage.output_tokens, Some(16_384));
         assert_eq!(entry.actual_micros, Some(18_055));

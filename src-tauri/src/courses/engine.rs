@@ -7,8 +7,8 @@ mod run;
 pub use run::public_provider;
 #[path = "engine_production.rs"]
 mod production;
-pub use production::{lesson_task_key, media_task_key, support_task_key, LessonView};
 pub(crate) use production::support_check_prompt;
+pub use production::{lesson_task_key, media_task_key, support_task_key, LessonView};
 #[path = "engine_compiled.rs"]
 mod compiled;
 pub use compiled::compiler_task_key;
@@ -48,7 +48,12 @@ dto!(LessonPlan { id: String, title: String, objectives: Vec<String>, prerequisi
 dto!(Syllabus { schema_version: u32, title: String, source_fingerprint: String, analysis_manifest: ArtifactRef, coverage: ArtifactRef, lessons: Vec<LessonPlan>, exclusions: Vec<String>, conflicts: Vec<String>, provider: ProviderDisclosure, production_estimate: PriceEstimate, prompt_version: String });
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SourceRole { NavigationOnly, Substantive, Mixed, Uncertain }
+pub enum SourceRole {
+    NavigationOnly,
+    Substantive,
+    Mixed,
+    Uncertain,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalysisSummary {
@@ -590,7 +595,10 @@ impl<'a> CourseEngine<'a> {
         let inventory = self.runtime.store.evidence_inventory(id, revision)?;
         let coverage: Vec<CoverageEntry> = self.read_json(&manifest.coverage)?;
         validate_coverage(&inventory, lesson_ids, &coverage)?;
-        let by_evidence: BTreeMap<_, _> = coverage.iter().map(|entry| (entry.evidence_id.as_str(), entry)).collect();
+        let by_evidence: BTreeMap<_, _> = coverage
+            .iter()
+            .map(|entry| (entry.evidence_id.as_str(), entry))
+            .collect();
         let mut seen = BTreeSet::new();
         for reference in &manifest.batches {
             let batch: AnalysisBatch = self.read_json(reference)?;
@@ -613,18 +621,26 @@ impl<'a> CourseEngine<'a> {
                     "invalid, foreign or duplicated analysis summary"
                 );
                 if manifest.prompt_version == "source_roles_v1" {
-                    let role = summary.role.context("source role required by analysis contract")?;
+                    let role = summary
+                        .role
+                        .context("source role required by analysis contract")?;
                     let expected = if inventory[id].trim().is_empty() {
                         CoverageCategory::Unreadable
                     } else {
                         match role {
                             SourceRole::NavigationOnly => CoverageCategory::IntentionallyExcluded,
-                            SourceRole::Substantive | SourceRole::Mixed => CoverageCategory::Included,
-                            SourceRole::Uncertain => anyhow::bail!("uncertain source role requires review"),
+                            SourceRole::Substantive | SourceRole::Mixed => {
+                                CoverageCategory::Included
+                            }
+                            SourceRole::Uncertain => {
+                                anyhow::bail!("uncertain source role requires review")
+                            }
                         }
                     };
-                    ensure!(by_evidence[id.as_str()].category == expected,
-                        "source role differs from coverage decision");
+                    ensure!(
+                        by_evidence[id.as_str()].category == expected,
+                        "source role differs from coverage decision"
+                    );
                 }
             }
         }

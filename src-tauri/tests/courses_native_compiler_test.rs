@@ -111,14 +111,20 @@ async fn native_scenario(finish: &str, metered: bool) {
         .store
         .analysis_disclosure(&course.id, course.revision, provider.clone())
         .unwrap();
-    let pricing = if metered { PricingPolicy::Metered {
-        currency: "USD".into(), input_micros_per_million: 1_000_000,
-        output_micros_per_million: 1_000_000, provenance: "Synthetic tariff".into(),
-    } } else { PricingPolicy::NoProviderCharge {
-        currency: "USD".into(),
-        provenance: "Explicit synthetic fixture".into(),
-        acknowledged: true,
-    } };
+    let pricing = if metered {
+        PricingPolicy::Metered {
+            currency: "USD".into(),
+            input_micros_per_million: 1_000_000,
+            output_micros_per_million: 1_000_000,
+            provenance: "Synthetic tariff".into(),
+        }
+    } else {
+        PricingPolicy::NoProviderCharge {
+            currency: "USD".into(),
+            provenance: "Explicit synthetic fixture".into(),
+            acknowledged: true,
+        }
+    };
     let budget = Budget {
         currency: "USD".into(),
         limit_micros: if metered { 10_000_000 } else { 0 },
@@ -162,20 +168,65 @@ async fn native_scenario(finish: &str, metered: bool) {
         .unwrap();
     assert!(approval.source_content_sha256.is_some());
     if finish != "stop" {
-        let script = SCRIPT.replace("'finish_reason':'stop','assignment_sha256'", &format!("'finish_reason':'{finish}','assignment_sha256'"));
-        let partial = WorkerSupervisor::trusted_script(PathBuf::from("/usr/bin/python3"), script).unwrap();
-        let before = runtime.store.costs_get(&course.id, saved.revision).unwrap().len();
-        assert!(engine.generate_compiled(&course.id, saved.revision, &approval.id, || Ok(config()), &partial, ProbeCancellation::new()).await.is_err());
+        let script = SCRIPT.replace(
+            "'finish_reason':'stop','assignment_sha256'",
+            &format!("'finish_reason':'{finish}','assignment_sha256'"),
+        );
+        let partial =
+            WorkerSupervisor::trusted_script(PathBuf::from("/usr/bin/python3"), script).unwrap();
+        let before = runtime
+            .store
+            .costs_get(&course.id, saved.revision)
+            .unwrap()
+            .len();
+        assert!(engine
+            .generate_compiled(
+                &course.id,
+                saved.revision,
+                &approval.id,
+                || Ok(config()),
+                &partial,
+                ProbeCancellation::new()
+            )
+            .await
+            .is_err());
         let entries = runtime.store.costs_get(&course.id, saved.revision).unwrap();
         assert_eq!(entries.len(), before + 1);
-        let entry = entries.iter().find(|e| e.approval_id == approval.id).unwrap();
-        assert_eq!(entry.state, if metered { CostState::Unknown } else { CostState::Known });
+        let entry = entries
+            .iter()
+            .find(|e| e.approval_id == approval.id)
+            .unwrap();
+        assert_eq!(
+            entry.state,
+            if metered {
+                CostState::Unknown
+            } else {
+                CostState::Known
+            }
+        );
         assert_eq!(entry.actual_micros, if metered { None } else { Some(0) });
         assert_eq!(entry.usage.input_tokens, Some(12));
         assert_eq!(entry.usage.output_tokens, Some(8));
         assert!(entry.usage.provider_request_id.is_none());
-        assert!(engine.generate_compiled(&course.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.is_err());
-        assert_eq!(runtime.store.costs_get(&course.id, saved.revision).unwrap().len(), before + 1);
+        assert!(engine
+            .generate_compiled(
+                &course.id,
+                saved.revision,
+                &approval.id,
+                || Ok(config()),
+                &worker,
+                ProbeCancellation::new()
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            runtime
+                .store
+                .costs_get(&course.id, saved.revision)
+                .unwrap()
+                .len(),
+            before + 1
+        );
         return;
     }
     let before = runtime
@@ -183,11 +234,35 @@ async fn native_scenario(finish: &str, metered: bool) {
         .costs_get(&course.id, saved.revision)
         .unwrap()
         .len();
-    let unsupported = engine.generate_compiled(&course.id, saved.revision, &approval.id,
-        || Ok(ProviderConfig { provider: "anthropic".into(), model: "offline-model".into(), api_key: Some("synthetic-only".into()), base_url: None }),
-        &worker, ProbeCancellation::new()).await.unwrap_err();
-    assert!(unsupported.to_string().contains("OpenAI-compatible saved provider"));
-    assert_eq!(runtime.store.costs_get(&course.id, saved.revision).unwrap().len(), before);
+    let unsupported = engine
+        .generate_compiled(
+            &course.id,
+            saved.revision,
+            &approval.id,
+            || {
+                Ok(ProviderConfig {
+                    provider: "anthropic".into(),
+                    model: "offline-model".into(),
+                    api_key: Some("synthetic-only".into()),
+                    base_url: None,
+                })
+            },
+            &worker,
+            ProbeCancellation::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(unsupported
+        .to_string()
+        .contains("OpenAI-compatible saved provider"));
+    assert_eq!(
+        runtime
+            .store
+            .costs_get(&course.id, saved.revision)
+            .unwrap()
+            .len(),
+        before
+    );
     // A legacy approval decodes unchanged, but cannot authorize new native writes.
     let current_body = serde_json::to_value(&approval).unwrap();
     let mut legacy_body = current_body.clone();
@@ -228,35 +303,117 @@ async fn native_scenario(finish: &str, metered: bool) {
         )
         .unwrap();
     // Stop after the first paid block, before the next request is reserved.
-    assert!(engine.generate_compiled(&course.id, saved.revision, &approval.id, || {
-        if runtime.store.costs_get(&course.id, saved.revision)?.iter().any(|e| e.approval_id == approval.id && e.state == CostState::Known) {
-            anyhow::bail!("synthetic technical stop");
-        }
-        Ok(config())
-    }, &worker, ProbeCancellation::new()).await.is_err());
+    assert!(engine
+        .generate_compiled(
+            &course.id,
+            saved.revision,
+            &approval.id,
+            || {
+                if runtime
+                    .store
+                    .costs_get(&course.id, saved.revision)?
+                    .iter()
+                    .any(|e| e.approval_id == approval.id && e.state == CostState::Known)
+                {
+                    anyhow::bail!("synthetic technical stop");
+                }
+                Ok(config())
+            },
+            &worker,
+            ProbeCancellation::new()
+        )
+        .await
+        .is_err());
     let old_approval = serde_json::to_value(&approval).unwrap();
     let paid = runtime.store.costs_get(&course.id, saved.revision).unwrap();
     assert_eq!(paid.len(), before + 1);
     let syllabus: Syllabus = serde_json::from_value(approval.plan.clone()).unwrap();
     let key = compiler_task_key(&syllabus.lessons[0].id, 0);
-    let original = runtime.store.completed_binding_at(&course.id, saved.revision, &key).unwrap();
-    let approval = engine.plan_approve(&course.id, saved.revision, &saved.fingerprint,
-        &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 1 },
-        runtime.store.production_pricing(&approval.id).unwrap()).unwrap();
+    let original = runtime
+        .store
+        .completed_binding_at(&course.id, saved.revision, &key)
+        .unwrap();
+    let approval = engine
+        .plan_approve(
+            &course.id,
+            saved.revision,
+            &saved.fingerprint,
+            &provider.config_fingerprint,
+            Budget {
+                currency: "USD".into(),
+                limit_micros: 1,
+            },
+            runtime.store.production_pricing(&approval.id).unwrap(),
+        )
+        .unwrap();
     let saved = runtime.store.get(&course.id).unwrap();
-    let body: String = conn.lock().query_row("SELECT body FROM course_tasks WHERE course_id=?1 AND revision=?2 AND task_key=?3", rusqlite::params![course.id, saved.revision, key], |r| r.get(0)).unwrap();
+    let body: String = conn
+        .lock()
+        .query_row(
+            "SELECT body FROM course_tasks WHERE course_id=?1 AND revision=?2 AND task_key=?3",
+            rusqlite::params![course.id, saved.revision, key],
+            |r| r.get(0),
+        )
+        .unwrap();
     let mut tampered: serde_json::Value = serde_json::from_str(&body).unwrap();
     tampered["checkpoint"]["copied_from"]["revision"] = json!(saved.revision);
-    conn.lock().execute("UPDATE course_tasks SET body=?4 WHERE course_id=?1 AND revision=?2 AND task_key=?3", rusqlite::params![course.id, saved.revision, key, tampered.to_string()]).unwrap();
-    assert!(engine.generate_compiled(&course.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.is_err());
-    assert_eq!(runtime.store.costs_get(&course.id, saved.revision).unwrap().len(), paid.len());
-    conn.lock().execute("UPDATE course_tasks SET body=?4 WHERE course_id=?1 AND revision=?2 AND task_key=?3", rusqlite::params![course.id, saved.revision, key, body]).unwrap();
-    let original_approval_body: String = conn.lock().query_row("SELECT body FROM course_approvals WHERE id=?1", [&original.task.approval_id], |r| r.get(0)).unwrap();
+    conn.lock()
+        .execute(
+            "UPDATE course_tasks SET body=?4 WHERE course_id=?1 AND revision=?2 AND task_key=?3",
+            rusqlite::params![course.id, saved.revision, key, tampered.to_string()],
+        )
+        .unwrap();
+    assert!(engine
+        .generate_compiled(
+            &course.id,
+            saved.revision,
+            &approval.id,
+            || Ok(config()),
+            &worker,
+            ProbeCancellation::new()
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        runtime
+            .store
+            .costs_get(&course.id, saved.revision)
+            .unwrap()
+            .len(),
+        paid.len()
+    );
+    conn.lock()
+        .execute(
+            "UPDATE course_tasks SET body=?4 WHERE course_id=?1 AND revision=?2 AND task_key=?3",
+            rusqlite::params![course.id, saved.revision, key, body],
+        )
+        .unwrap();
+    let original_approval_body: String = conn
+        .lock()
+        .query_row(
+            "SELECT body FROM course_approvals WHERE id=?1",
+            [&original.task.approval_id],
+            |r| r.get(0),
+        )
+        .unwrap();
     for (offset, field) in ["source", "plan", "provider"].into_iter().enumerate() {
         let current = runtime.store.get(&course.id).unwrap();
-        let approval = engine.plan_approve(&course.id, current.revision, &current.fingerprint,
-            &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 3 + offset as i64 },
-            runtime.store.production_pricing(current.active_approval_id.as_deref().unwrap()).unwrap()).unwrap();
+        let approval = engine
+            .plan_approve(
+                &course.id,
+                current.revision,
+                &current.fingerprint,
+                &provider.config_fingerprint,
+                Budget {
+                    currency: "USD".into(),
+                    limit_micros: 3 + offset as i64,
+                },
+                runtime
+                    .store
+                    .production_pricing(current.active_approval_id.as_deref().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
         let saved = runtime.store.get(&course.id).unwrap();
         let mut changed = old_approval.clone();
         match field {
@@ -264,22 +421,77 @@ async fn native_scenario(finish: &str, metered: bool) {
             "plan" => changed["plan"]["lessons"][0]["title"] = json!("Different assignment"),
             _ => changed["plan"]["provider"]["model"] = json!("Different provider"),
         }
-        conn.lock().execute("UPDATE course_approvals SET body=?2 WHERE id=?1", rusqlite::params![original.task.approval_id, changed.to_string()]).unwrap();
-        let rejected = engine.generate_compiled(&course.id, saved.revision, &approval.id, || Ok(config()), &worker, ProbeCancellation::new()).await.unwrap_err();
-        assert!(rejected.to_string().contains("native replay approval content differs"), "{rejected}");
-        assert_eq!(runtime.store.costs_get(&course.id, saved.revision).unwrap().len(), paid.len());
-        conn.lock().execute("UPDATE course_approvals SET body=?2 WHERE id=?1", rusqlite::params![original.task.approval_id, original_approval_body]).unwrap();
+        conn.lock()
+            .execute(
+                "UPDATE course_approvals SET body=?2 WHERE id=?1",
+                rusqlite::params![original.task.approval_id, changed.to_string()],
+            )
+            .unwrap();
+        let rejected = engine
+            .generate_compiled(
+                &course.id,
+                saved.revision,
+                &approval.id,
+                || Ok(config()),
+                &worker,
+                ProbeCancellation::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            rejected
+                .to_string()
+                .contains("native replay approval content differs"),
+            "{rejected}"
+        );
+        assert_eq!(
+            runtime
+                .store
+                .costs_get(&course.id, saved.revision)
+                .unwrap()
+                .len(),
+            paid.len()
+        );
+        conn.lock()
+            .execute(
+                "UPDATE course_approvals SET body=?2 WHERE id=?1",
+                rusqlite::params![original.task.approval_id, original_approval_body],
+            )
+            .unwrap();
     }
     let saved = runtime.store.get(&course.id).unwrap();
-    let approval = runtime.store.approval(saved.active_approval_id.as_deref().unwrap()).unwrap();
+    let approval = runtime
+        .store
+        .approval(saved.active_approval_id.as_deref().unwrap())
+        .unwrap();
     // The failed preflight interrupts unpaid tasks; a fresh explicit budget
     // amendment copies only immutable completed work, including its lineage.
-    let approval = engine.plan_approve(&course.id, saved.revision, &saved.fingerprint,
-        &provider.config_fingerprint, Budget { currency: "USD".into(), limit_micros: 2 },
-        runtime.store.production_pricing(&approval.id).unwrap()).unwrap();
+    let approval = engine
+        .plan_approve(
+            &course.id,
+            saved.revision,
+            &saved.fingerprint,
+            &provider.config_fingerprint,
+            Budget {
+                currency: "USD".into(),
+                limit_micros: 2,
+            },
+            runtime.store.production_pricing(&approval.id).unwrap(),
+        )
+        .unwrap();
     let saved = runtime.store.get(&course.id).unwrap();
-    assert_eq!(serde_json::to_value(runtime.store.approval(&original.task.approval_id).unwrap()).unwrap(), old_approval);
-    assert_eq!(runtime.store.completed_binding_at(&course.id, original.task.revision, &key).unwrap().assets, original.assets);
+    assert_eq!(
+        serde_json::to_value(runtime.store.approval(&original.task.approval_id).unwrap()).unwrap(),
+        old_approval
+    );
+    assert_eq!(
+        runtime
+            .store
+            .completed_binding_at(&course.id, original.task.revision, &key)
+            .unwrap()
+            .assets,
+        original.assets
+    );
     let output = engine
         .generate_compiled(
             &course.id,
@@ -313,8 +525,14 @@ async fn native_scenario(finish: &str, metered: bool) {
     );
     assert!(costs.iter().all(|c| c.state == CostState::Known));
     for old in &paid {
-        let retained = costs.iter().find(|c| c.request_id == old.request_id).unwrap();
-        assert_eq!(serde_json::to_value(retained).unwrap(), serde_json::to_value(old).unwrap());
+        let retained = costs
+            .iter()
+            .find(|c| c.request_id == old.request_id)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(retained).unwrap(),
+            serde_json::to_value(old).unwrap()
+        );
     }
     for lesson in &plan.lessons {
         let view = engine

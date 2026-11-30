@@ -134,9 +134,16 @@ pub struct InferenceInput {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum CurriculumInput {
-    Summary { summary_evidence_ids: Vec<String> },
-    Fragment { evidence_ids: Vec<String>, videos_enabled: bool },
-    Synthesis { lesson_ids: Vec<String> },
+    Summary {
+        summary_evidence_ids: Vec<String>,
+    },
+    Fragment {
+        evidence_ids: Vec<String>,
+        videos_enabled: bool,
+    },
+    Synthesis {
+        lesson_ids: Vec<String>,
+    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -291,27 +298,76 @@ impl WorkerSupervisor {
         matches!(provider, "vllm" | "openai" | "nvidia")
     }
     pub fn compiler() -> Result<Self, WorkerError> {
-        if cfg!(windows) { return Err(unsupported()); }
+        if cfg!(windows) {
+            return Err(unsupported());
+        }
         let python = std::env::var_os("CCIE_COURSE_COMPILER_PYTHON").map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file())
             .ok_or_else(|| error("compiler_unavailable", "Install the pinned optional course compiler separately and configure CCIE_COURSE_COMPILER_PYTHON"))?;
-        Ok(Self { python, launch: Launch::Compiler, source_decoder: None, active: Mutex::new(()) })
+        Ok(Self {
+            python,
+            launch: Launch::Compiler,
+            source_decoder: None,
+            active: Mutex::new(()),
+        })
     }
     pub async fn compiler_capabilities(&self) -> Result<CompilerCapabilities, WorkerError> {
-        self.run(Request { protocol: 1, job_id: "capabilities", task_id: "compiler", attempt: 1,
-            operation: "compiler_capabilities", source: None, output_path: None, inference: None, curriculum: None, compiler: None },
-            None, Duration::from_secs(10), ProbeCancellation::new()).await
+        self.run(
+            Request {
+                protocol: 1,
+                job_id: "capabilities",
+                task_id: "compiler",
+                attempt: 1,
+                operation: "compiler_capabilities",
+                source: None,
+                output_path: None,
+                inference: None,
+                curriculum: None,
+                compiler: None,
+            },
+            None,
+            Duration::from_secs(10),
+            ProbeCancellation::new(),
+        )
+        .await
     }
     /// Coordinator must have exclusively claimed a persisted cost submission.
-    pub(crate) async fn compile_block(&self, job_id: &str, task_id: &str, attempt: i32,
-        input: &CompilerInput, cancel: ProbeCancellation) -> Result<CompilerResult, WorkerError> {
-        if matches!(self.launch, Launch::Audio(_)) || input.block_index > 2 || input.evidence.is_empty()
-            || input.evidence.values().map(String::len).sum::<usize>() > 40_000 {
-            return Err(error("worker_request", "Invalid bounded compiler assignment"));
+    pub(crate) async fn compile_block(
+        &self,
+        job_id: &str,
+        task_id: &str,
+        attempt: i32,
+        input: &CompilerInput,
+        cancel: ProbeCancellation,
+    ) -> Result<CompilerResult, WorkerError> {
+        if matches!(self.launch, Launch::Audio(_))
+            || input.block_index > 2
+            || input.evidence.is_empty()
+            || input.evidence.values().map(String::len).sum::<usize>() > 40_000
+        {
+            return Err(error(
+                "worker_request",
+                "Invalid bounded compiler assignment",
+            ));
         }
-        self.run(Request { protocol: 1, job_id, task_id, attempt, operation: "compile_block",
-            source: None, output_path: None, inference: None, curriculum: None, compiler: Some(input) },
-            None, Duration::from_secs(INFERENCE_TIMEOUT_SECONDS + 30), cancel).await
+        self.run(
+            Request {
+                protocol: 1,
+                job_id,
+                task_id,
+                attempt,
+                operation: "compile_block",
+                source: None,
+                output_path: None,
+                inference: None,
+                curriculum: None,
+                compiler: Some(input),
+            },
+            None,
+            Duration::from_secs(INFERENCE_TIMEOUT_SECONDS + 30),
+            cancel,
+        )
+        .await
     }
     /// Local filesystem availability only; never probes a provider or downloads packages.
     pub fn available(&self) -> bool {
@@ -417,7 +473,8 @@ impl WorkerSupervisor {
                     }),
                     output_path: Some(&request.output_path),
                     inference: None,
-                curriculum: None, compiler: None,
+                    curriculum: None,
+                    compiler: None,
                 },
                 None,
                 deadline,
@@ -452,7 +509,8 @@ impl WorkerSupervisor {
         input: &InferenceInput,
         cancel: ProbeCancellation,
     ) -> Result<InferenceResult, WorkerError> {
-        self.infer_curriculum(job_id, task_id, attempt, input, None, cancel).await
+        self.infer_curriculum(job_id, task_id, attempt, input, None, cancel)
+            .await
     }
     /// Validate the complete private frame before accounting marks a submission.
     pub(crate) fn validate_inference_request(
@@ -476,16 +534,25 @@ impl WorkerSupervisor {
     ) -> Result<Request<'a>, WorkerError> {
         if let Some(context) = curriculum {
             let (ids, max_count, max_bytes) = match context {
-                CurriculumInput::Summary { summary_evidence_ids } => (summary_evidence_ids, 8, 256),
+                CurriculumInput::Summary {
+                    summary_evidence_ids,
+                } => (summary_evidence_ids, 8, 256),
                 CurriculumInput::Fragment { evidence_ids, .. } => (evidence_ids, 8, 256),
                 CurriculumInput::Synthesis { lesson_ids } => (lesson_ids, 512, 64),
             };
-            if input.config.provider != "vllm" || input.thinking != Some(false)
-                || ids.is_empty() || ids.len() > max_count
-                || ids.iter().any(|id| id.trim().is_empty() || id.len() > max_bytes || id.chars().any(char::is_control))
+            if input.config.provider != "vllm"
+                || input.thinking != Some(false)
+                || ids.is_empty()
+                || ids.len() > max_count
+                || ids.iter().any(|id| {
+                    id.trim().is_empty() || id.len() > max_bytes || id.chars().any(char::is_control)
+                })
                 || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
             {
-                return Err(error("worker_request", "Invalid bounded curriculum context"));
+                return Err(error(
+                    "worker_request",
+                    "Invalid bounded curriculum context",
+                ));
             }
         }
         if matches!(self.launch, Launch::Audio(_))
@@ -495,13 +562,24 @@ impl WorkerSupervisor {
             return Err(error("worker_request", "Invalid bounded inference request"));
         }
         let request = Request {
-            protocol: 1, job_id, task_id, attempt, operation: "inference",
-            source: None, output_path: None, inference: Some(input), compiler: None, curriculum,
+            protocol: 1,
+            job_id,
+            task_id,
+            attempt,
+            operation: "inference",
+            source: None,
+            output_path: None,
+            inference: Some(input),
+            compiler: None,
+            curriculum,
         };
         let encoded = serde_json::to_vec(&request)
             .map_err(|_| error("worker_request", "Invalid inference frame"))?;
         if encoded.len() + 1 > LIMIT {
-            return Err(error("worker_request", "Inference frame exceeds transport bound"));
+            return Err(error(
+                "worker_request",
+                "Inference frame exceeds transport bound",
+            ));
         }
         Ok(request)
     }
@@ -515,7 +593,13 @@ impl WorkerSupervisor {
         cancel: ProbeCancellation,
     ) -> Result<InferenceResult, WorkerError> {
         let request = self.inference_request(job_id, task_id, attempt, input, curriculum)?;
-        self.run(request, None, Duration::from_secs(INFERENCE_TIMEOUT_SECONDS + 30), cancel).await
+        self.run(
+            request,
+            None,
+            Duration::from_secs(INFERENCE_TIMEOUT_SECONDS + 30),
+            cancel,
+        )
+        .await
     }
     pub(crate) async fn infer_synthesis(
         &self,
@@ -526,7 +610,8 @@ impl WorkerSupervisor {
         context: &CurriculumInput,
         cancel: ProbeCancellation,
     ) -> Result<InferenceResult, WorkerError> {
-        self.infer_curriculum(job_id, task_id, attempt, input, Some(context), cancel).await
+        self.infer_curriculum(job_id, task_id, attempt, input, Some(context), cancel)
+            .await
     }
     /// Metadata-only package inspection in the isolated worker. No saved config is sent.
     pub async fn local_capabilities(&self) -> Result<LocalCapabilities, WorkerError> {
@@ -540,7 +625,8 @@ impl WorkerSupervisor {
                 source: None,
                 output_path: None,
                 inference: None,
-                curriculum: None, compiler: None,
+                curriculum: None,
+                compiler: None,
             },
             None,
             Duration::from_secs(10),
@@ -567,7 +653,8 @@ impl WorkerSupervisor {
                     source: None,
                     output_path: None,
                     inference: None,
-                curriculum: None, compiler: None,
+                    curriculum: None,
+                    compiler: None,
                 },
                 None,
                 deadline,
@@ -646,7 +733,8 @@ impl WorkerSupervisor {
                     }),
                     output_path: Some(&request.output_path),
                     inference: None,
-                curriculum: None, compiler: None,
+                    curriculum: None,
+                    compiler: None,
                 },
                 None,
                 deadline,
@@ -713,7 +801,8 @@ impl WorkerSupervisor {
                     }),
                     output_path: Some(&request.output_path),
                     inference: None,
-                curriculum: None, compiler: None,
+                    curriculum: None,
+                    compiler: None,
                 },
                 model_dir.as_deref(),
                 deadline,
