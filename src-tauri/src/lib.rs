@@ -1008,6 +1008,7 @@ pub fn run() {
             commands::pane_activity::get_pane_foreground_agent,
             commands::attention::attention_get_state,
             commands::attention::attention_set_enabled,
+            commands::attention::attention_set_response_previews,
             commands::attention::attention_publish,
             commands::attention::attention_source_sequence,
             commands::attention::attention_visit,

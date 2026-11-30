@@ -9,11 +9,10 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameVibrantDark,
     NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSButton, NSColor,
-    NSEvent, NSFloatingWindowLevel, NSFont, NSPanel, NSScreen, NSScrollView, NSScrollerStyle,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
-    NSWindowDidChangeBackingPropertiesNotification, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+    NSEvent, NSFloatingWindowLevel, NSFont, NSLineBreakMode, NSPanel, NSScreen, NSScrollView,
+    NSScrollerStyle, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSWindowCollectionBehavior, NSWindowDidChangeBackingPropertiesNotification, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint,
@@ -29,6 +28,9 @@ pub struct Item {
     pub notice_id: String,
     pub source_label: String,
     pub status: String,
+    pub preview: Option<String>,
+    pub kind: String,
+    pub timestamp: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -134,8 +136,9 @@ define_class!(
 );
 
 define_class!(
-    // SAFETY: NSVisualEffectView has no additional subclassing requirements.
-    #[unsafe(super = NSVisualEffectView)]
+    // SAFETY: NSView has no additional subclassing requirements.
+    // An opaque graphite layer avoids vibrant-material gray under reduced transparency.
+    #[unsafe(super = NSView)]
     #[thread_kind = MainThreadOnly]
     struct AttentionView;
     unsafe impl NSObjectProtocol for AttentionView {}
@@ -161,6 +164,11 @@ define_class!(
 struct Row {
     source: Retained<NoticeButton>,
     status: Retained<NSTextField>,
+    title: Retained<NSTextField>,
+    context: Retained<NSTextField>,
+    preview: Retained<NSTextField>,
+    avatar: Retained<NSTextField>,
+    time: Retained<NSTextField>,
     dismiss: Retained<NoticeButton>,
 }
 struct Document {
@@ -292,14 +300,18 @@ fn create(mtm: MainThreadMarker) -> Result<Rc<NativePanel>, &'static str> {
         panel.setHasShadow(true);
         let view: Retained<AttentionView> = msg_send![AttentionView::alloc(mtm), initWithFrame: NSRect::new(NSPoint::ZERO, frame.size)];
         view.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameVibrantDark).as_deref());
-        view.setMaterial(NSVisualEffectMaterial::HUDWindow);
-        view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        view.setState(NSVisualEffectState::Active);
         view.setWantsLayer(true);
         if let Some(layer) = view.layer() {
             // Public CALayer setter (installed CALayer.rs:705-709). Its generated
             // convenience method is feature-gated; CGFloat is f64 on supported macOS.
-            let _: () = msg_send![&layer, setCornerRadius: 14.0_f64];
+            let _: () = msg_send![&layer, setCornerRadius: 26.0_f64];
+            let _: () = msg_send![&layer, setBorderWidth: 1.0_f64];
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.12, 0.14, 1.0);
+            let border = NSColor::colorWithSRGBRed_green_blue_alpha(0.7, 0.74, 0.8, 0.18);
+            let background: *const std::ffi::c_void = msg_send![&color, CGColor];
+            let stroke: *const std::ffi::c_void = msg_send![&border, CGColor];
+            let _: () = msg_send![&layer, setBackgroundColor: background];
+            let _: () = msg_send![&layer, setBorderColor: stroke];
             layer.setMasksToBounds(true);
         }
         let summary = NSTextField::labelWithString(ns_string!("TerminAI Attention"), mtm);
@@ -382,10 +394,49 @@ fn button(
         button.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
         button.setToolTip(Some(&NSString::from_str(accessible)));
         button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        button.setBordered(false);
+        button.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.95, 0.96, 0.98, 1.0,
+        )));
+        button.setWantsLayer(true);
+        if let Some(layer) = button.layer() {
+            let _: () = msg_send![&layer, setCornerRadius: 10.0_f64];
+            let _: () = msg_send![&layer, setBorderWidth: 1.0_f64];
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.8, 0.84, 0.9, 0.10);
+            let cg: *const std::ffi::c_void = msg_send![&color, CGColor];
+            let _: () = msg_send![&layer, setBackgroundColor: cg];
+            let _: () = msg_send![&layer, setBorderColor: cg];
+        }
         button.setTarget(Some(target));
         button.setAction(Some(sel!(performNoticeAction:)));
         button
     }
+}
+
+fn source_parts(source: &str) -> (&str, &str) {
+    source.split_once(" · ").unwrap_or((source, ""))
+}
+
+fn age_label(timestamp: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(timestamp) / 60_000;
+    match minutes {
+        0 => "now".into(),
+        1..=59 => format!("{minutes}m ago"),
+        60..=1439 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1440),
+    }
+}
+
+fn label(mtm: MainThreadMarker, text: &str, size: f64, secondary: bool) -> Retained<NSTextField> {
+    let field = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    field.setFont(Some(&NSFont::systemFontOfSize(size)));
+    let color = if secondary {
+        NSColor::secondaryLabelColor()
+    } else {
+        NSColor::labelColor()
+    };
+    field.setTextColor(Some(&color));
+    field
 }
 
 fn document(
@@ -400,7 +451,7 @@ fn document(
         let source = button(
             mtm,
             target,
-            &format!("Open {}", item.source_label),
+            "Open",
             &format!("Open {}, {}", item.source_label, item.status),
             Action::Activate(item.notice_id.clone()),
             callback.clone(),
@@ -412,6 +463,67 @@ fn document(
             "{}: {}",
             item.source_label, item.status
         ))));
+        let (primary, detail) = source_parts(&item.source_label);
+        let title = label(mtm, primary, 15.0, false);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
+        let context = label(mtm, detail, 11.0, true);
+        // Plain NSTextField string only: never interpret model text as HTML/markup.
+        let preview = label(mtm, item.preview.as_deref().unwrap_or(""), 13.0, false);
+        preview.setUsesSingleLineMode(false);
+        preview.setMaximumNumberOfLines(2);
+        preview.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        if let Some(cell) = preview.cell() {
+            cell.setScrollable(false);
+            cell.setWraps(true);
+            cell.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        }
+        let avatar = label(
+            mtm,
+            match item.kind.as_str() {
+                "finished" => "✓",
+                "failed" => "!",
+                _ => "✦",
+            },
+            24.0,
+            false,
+        );
+        avatar.setDrawsBackground(true);
+        avatar.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.24, 0.28, 0.34, 1.0,
+        )));
+        avatar.setWantsLayer(true);
+        if let Some(layer) = avatar.layer() {
+            layer.setMasksToBounds(true);
+            // SAFETY: Public CALayer selector on a main-thread owned glyph surface.
+            unsafe {
+                let _: () = msg_send![&layer, setCornerRadius: 12.0_f64];
+            }
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(item.timestamp);
+        let time = label(mtm, &age_label(item.timestamp, now), 11.0, true);
+        let (red, green, blue) = match item.kind.as_str() {
+            "finished" => (0.45, 0.84, 0.68),
+            "failed" => (0.98, 0.52, 0.52),
+            _ => (0.98, 0.77, 0.43),
+        };
+        status.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            red, green, blue, 1.0,
+        )));
+        status.setDrawsBackground(true);
+        status.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            red, green, blue, 0.12,
+        )));
+        status.setWantsLayer(true);
+        if let Some(layer) = status.layer() {
+            layer.setMasksToBounds(true);
+            // SAFETY: Public CALayer selector, main-thread owned label.
+            unsafe {
+                let _: () = msg_send![&layer, setCornerRadius: 7.0_f64];
+            }
+        }
         let dismiss = button(
             mtm,
             target,
@@ -423,9 +535,17 @@ fn document(
         view.addSubview(&source);
         view.addSubview(&status);
         view.addSubview(&dismiss);
+        for field in [&title, &context, &preview, &avatar, &time] {
+            view.addSubview(field);
+        }
         rows.push(Row {
             source,
             status,
+            title,
+            context,
+            preview,
+            avatar,
+            time,
             dismiss,
         });
     }
@@ -482,10 +602,32 @@ fn layout() -> Result<(), &'static str> {
         dismiss_frame.y += y;
         row.source.setFrame(native(source_frame));
         row.dismiss.setFrame(native(dismiss_frame));
-        row.status.setFrame(NSRect::new(
-            NSPoint::new(source_frame.x, y + 32.0),
-            NSSize::new(source_frame.width, 18.0),
-        ));
+        let text_width = (viewport_width - 90.0).max(0.0);
+        for (field, x, offset, width, height) in [
+            (&row.avatar, 16.0, 114.0, 36.0, 36.0),
+            (&row.title, 64.0, 130.0, text_width, 22.0),
+            (&row.context, 64.0, 111.0, text_width, 17.0),
+            (&row.status, 16.0, 84.0, 150.0, 19.0),
+            (
+                &row.time,
+                (viewport_width - 100.0).max(0.0),
+                86.0,
+                80.0,
+                17.0,
+            ),
+            (
+                &row.preview,
+                16.0,
+                42.0,
+                (viewport_width - 40.0).max(0.0),
+                38.0,
+            ),
+        ] {
+            field.setFrame(NSRect::new(
+                NSPoint::new(x.min(viewport_width), y + offset),
+                NSSize::new(width.min((viewport_width - x).max(0.0)), height),
+            ));
+        }
     }
     Ok(())
 }
@@ -654,8 +796,12 @@ pub fn show_preview(on_source: impl Fn() + 'static) -> Result<(), &'static str> 
     render(
         vec![Item {
             notice_id: "synthetic-preview-incident".into(),
-            source_label: "Synthetic terminal".into(),
-            status: "Needs input".into(),
+            source_label: "Network Architect · /bin/zsh".into(),
+            status: "Response finished".into(),
+            preview: Some("The topology review is complete. Both uplinks are healthy and the redundant path is available. No device configuration has been changed.".into()),
+            kind: "finished".into(),
+            timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64).unwrap_or(0),
         }],
         Rc::new(move |action| {
             if !STATE.with(|state| {

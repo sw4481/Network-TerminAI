@@ -16,6 +16,33 @@ beforeEach(() => {
   mocks.invoke.mockImplementation(async command => command === "attention_get_state" ? state() : state(true, 2));
 });
 describe("AttentionPreference", () => {
+  it("keeps previews off until explicit interaction and retries the preview operation", async () => {
+    let failed = false;
+    mocks.invoke.mockImplementation(async command => {
+      if (command === "attention_get_state") return state(true);
+      if (command === "attention_set_response_previews") {
+        if (!failed) { failed = true; throw new Error("private backend detail"); }
+        return { ...state(true, 2), response_previews_enabled: true };
+      }
+      throw new Error("Unexpected operation");
+    });
+    render(<AttentionPreference />);
+    const preview = screen.getByRole("checkbox", { name: "Show response previews" });
+    expect(preview).not.toBeChecked(); expect(preview).toBeDisabled();
+    await waitFor(() => expect(preview).not.toBeDisabled());
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(["attention_get_state"]);
+    expect(screen.getByText(/may show private content/i)).toBeInTheDocument();
+    expect(screen.getByText(/CLIs need restarting/i)).toBeInTheDocument();
+    await userEvent.click(preview);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/unable to save/i);
+    expect(preview).not.toBeChecked(); expect(screen.queryByText(/private backend detail/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(preview).toBeChecked());
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "attention_set_response_previews")).toEqual([
+      ["attention_set_response_previews", { enabled: true }], ["attention_set_response_previews", { enabled: true }],
+    ]);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "attention_set_enabled")).toBe(false);
+  });
   it("defaults off and disabled while loading then reads the saved authoritative preference", async () => {
     let resolve!: (value: AttentionSnapshot) => void;
     mocks.invoke.mockImplementation(() => new Promise<AttentionSnapshot>(done => { resolve = done; }));

@@ -156,6 +156,17 @@ pub fn build_hooks_settings_with_companion(
     python: &std::path::Path,
     helper: &std::path::Path,
 ) -> Result<serde_json::Value> {
+    build_hooks_settings_with_companion_preview(port, token, epoch, python, helper, false)
+}
+
+pub fn build_hooks_settings_with_companion_preview(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    python: &std::path::Path,
+    helper: &std::path::Path,
+    previews_enabled: bool,
+) -> Result<serde_json::Value> {
     anyhow::ensure!(
         python.is_absolute() && helper.is_absolute(),
         "hook adapter paths must be absolute"
@@ -174,7 +185,7 @@ pub fn build_hooks_settings_with_companion(
         "Stop",
         "Notification",
     ] {
-        let args = [
+        let mut args = vec![
             python.to_string_lossy().into_owned(),
             "-I".into(),
             helper.to_string_lossy().into_owned(),
@@ -184,6 +195,9 @@ pub fn build_hooks_settings_with_companion(
             "claude-code".into(),
             event.into(),
         ];
+        if previews_enabled {
+            args.push("--response-previews".into());
+        }
         let hook = if cfg!(windows) {
             let command = format!(
                 "& {}",
@@ -208,10 +222,26 @@ pub fn build_hooks_settings_with_companion(
 
 /// App-owned assets only. Call again on an activation-epoch change.
 pub fn install_with_companion(port: u16, token: &str, epoch: &str) -> Result<PathBuf> {
+    install_with_companion_preview(port, token, epoch, false)
+}
+
+pub fn install_with_companion_preview(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    previews_enabled: bool,
+) -> Result<PathBuf> {
     let python = companion_runtime()?;
     let dir = config_dir()?;
     let helper = dir.join("agent-hook-helper.py");
-    let settings = build_hooks_settings_with_companion(port, token, epoch, &python, &helper)?;
+    let settings = build_hooks_settings_with_companion_preview(
+        port,
+        token,
+        epoch,
+        &python,
+        &helper,
+        previews_enabled,
+    )?;
     // Reuse existing statusline installation behavior.
     install(port, token)?;
     std::fs::write(&helper, COMPANION_HELPER).context("write app-managed hook helper")?;
@@ -226,6 +256,10 @@ pub fn install_with_companion(port: u16, token: &str, epoch: &str) -> Result<Pat
 #[cfg(test)]
 #[path = "claude_hooks_companion_tests.rs"]
 mod companion_tests;
+
+#[cfg(test)]
+#[path = "hook_preview_tests.rs"]
+mod preview_tests;
 
 #[cfg(test)]
 mod tests {

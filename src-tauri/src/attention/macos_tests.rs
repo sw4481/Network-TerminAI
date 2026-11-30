@@ -2,6 +2,19 @@ use super::{Action, ButtonIvars, Expansion, Presentation, RevisionGate, State};
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
+fn attention_rich_card_preserves_source_and_uses_millisecond_age() {
+    assert_eq!(
+        super::source_parts("Network Architect · /bin/zsh"),
+        ("Network Architect", "/bin/zsh")
+    );
+    assert_eq!(super::source_parts("Terminal"), ("Terminal", ""));
+    assert_eq!(super::age_label(120_000, 180_000), "1m ago");
+    assert_eq!(super::age_label(200_000, 180_000), "now");
+    assert_eq!(super::age_label(0, 3_600_000), "1h ago");
+    assert_eq!(super::age_label(0, 86_400_000), "1d ago");
+}
+
+#[test]
 fn attention_renderer_rejects_late_equal_and_pre_disable_revisions() {
     let mut gate = RevisionGate::default();
     assert!(gate.accept(0), "initial revision zero is valid");

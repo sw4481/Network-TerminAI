@@ -18,6 +18,43 @@ beforeEach(() => {
 });
 afterEach(() => { dispose?.(); dispose = undefined; vi.restoreAllMocks(); });
 describe("attention producer public seam", () => {
+  it("never forwards response bodies without an explicit preview opt-in", async () => {
+    await boot(); createAttentionRun(owner).finished("PRIVATE synthetic response"); await flush();
+    expect(publications().map(p => p.signal)).toEqual(["started", "finished"]);
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain("PRIVATE");
+    update({ payload: { ...state(true, "epoch-1", 2), response_previews_enabled: false } });
+    createAttentionRun(owner).finished("PRIVATE explicit opt-out"); await flush();
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain("PRIVATE");
+  });
+  it("sends only a bounded Unicode final excerpt in the top-level optional IPC field", async () => {
+    await boot(); update({ payload: { ...state(true, "epoch-1", 2), response_previews_enabled: true } });
+    const run = createAttentionRun(owner); run.started(); run.needsInput(); run.progress(); run.finished("😀".repeat(5000)); await flush();
+    const calls = mocks.invoke.mock.calls.filter(([command]) => command === "attention_publish");
+    expect(calls.filter(([, args]) => args.responsePreview !== undefined)).toHaveLength(1);
+    const args = calls[calls.length - 1][1];
+    expect(args.publication.signal).toBe("finished");
+    expect(args.publication).not.toHaveProperty("responsePreview");
+    expect(Array.from(args.responsePreview)).toHaveLength(4000);
+    expect(new TextEncoder().encode(args.responsePreview)).toHaveLength(16000);
+  });
+  it("rechecks opt-out after queued sequence hydration and never forwards queued response text", async () => {
+    let hydrate!: (value: number) => void;
+    mocks.invoke.mockImplementation(command => command === "attention_get_state" ? Promise.resolve({ ...state(), response_previews_enabled: true })
+      : command === "attention_source_sequence" ? new Promise<number>(resolve => { hydrate = resolve; }) : Promise.resolve());
+    await boot(); createAttentionRun(owner).finished("PRIVATE queued response"); await flush();
+    update({ payload: { ...state(true, "epoch-1", 2), response_previews_enabled: false } });
+    hydrate(0); await flush();
+    expect(publications().map(p => p.signal)).toEqual(["started", "finished"]);
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain("PRIVATE");
+  });
+  it("preserves final excerpts across failed cancellation but not successful cancellation", async () => {
+    await boot(); update({ payload: { ...state(true, "epoch-1", 2), response_previews_enabled: true } });
+    const released = createAttentionRun(owner); released.beginCancellation(); released.finished("Synthetic completed response"); released.cancellationFailed();
+    const cancelled = createAttentionRun(owner); cancelled.beginCancellation(); cancelled.finished("PRIVATE cancelled response"); cancelled.cancelled(); await flush();
+    const calls = mocks.invoke.mock.calls.filter(([command]) => command === "attention_publish");
+    expect(calls.filter(([, args]) => args.responsePreview !== undefined).map(([, args]) => args.responsePreview)).toEqual(["Synthetic completed response"]);
+    expect(JSON.stringify(calls)).not.toContain("PRIVATE");
+  });
   it("acknowledges only the exact visited notice and source", async () => {
     const source = { kind: "agent_panel" as const, tab_id: "tab-a", agent_id: "agent-a" };
     await attentionVisit(source, "visited-notice");

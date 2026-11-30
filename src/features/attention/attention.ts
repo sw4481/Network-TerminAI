@@ -8,9 +8,9 @@ export type AttentionSignal = "started" | "needs_input" | "resumed" | "finished"
 export type AttentionReason = "approval_required" | "input_required" | "device_password" | "device_confirmation" | "device_pager" | "response_finished" | "run_finished" | "run_failed";
 export type AttentionNotice = {
   notice_id: string; source: AttentionSource; run_id: string; incident_id: string | null;
-  kind: "needs_input" | "finished" | "failed"; reason: AttentionReason; label: string; confidence: "explicit" | "heuristic"; timestamp: number;
+  kind: "needs_input" | "finished" | "failed"; reason: AttentionReason; label: string; confidence: "explicit" | "heuristic"; timestamp: number; preview?: string | null;
 };
-export type AttentionSnapshot = { enabled: boolean; epoch: string; revision: number; notices: AttentionNotice[] };
+export type AttentionSnapshot = { enabled: boolean; epoch: string; revision: number; notices: AttentionNotice[]; response_previews_enabled?: boolean };
 let snapshot: AttentionSnapshot = { enabled: false, epoch: "", revision: -1, notices: [] };
 const subscribers = new Set<() => void>();
 type Cursor = { tail: Promise<void>; sequence?: number };
@@ -65,12 +65,13 @@ export function cleanupAttentionSource(source: AttentionSource) {
   sourceLifetimes.delete(key);
 }
 export const attentionSetEnabled = (enabled: boolean) => invoke<AttentionSnapshot>("attention_set_enabled", { enabled }).then(value => { accept(value); return value; });
+export const attentionSetResponsePreviews = (enabled: boolean) => invoke<AttentionSnapshot>("attention_set_response_previews", { enabled }).then(value => { accept(value); return value; });
 export const attentionVisit = (source: AttentionSource, noticeId: string) => invoke("attention_visit", { source, noticeId });
 export const attentionDismiss = (noticeId: string) => invoke("attention_dismiss", { noticeId });
 export const attentionActivate = (noticeId: string) => invoke("attention_activate", { noticeId });
 export const attentionSetExpanded = (expanded: boolean) => invoke("attention_set_expanded", { expanded });
 
-/** Only identifiers and bounded enums cross IPC; failures never affect the AI run. */
+/** Identifiers/enums and opt-in bounded final excerpts cross IPC; failures never affect the run. */
 export function createAttentionRun(owner: { tabId: string; agentId: string | null }, runId: string = crypto.randomUUID()) {
   const source: AttentionSource = { kind: "agent_panel", tab_id: owner.tabId, agent_id: owner.agentId || "general" };
   const key = sourceKey(source);
@@ -83,8 +84,10 @@ export function createAttentionRun(owner: { tabId: string; agentId: string | nul
   let settled = false;
   let cancelling = false;
   let deferredOutcome: (() => void) | undefined;
-  function publish(signal: AttentionSignal, reason?: AttentionReason, incidentId?: string) {
+  function publish(signal: AttentionSignal, reason?: AttentionReason, incidentId?: string, response?: string) {
     if (!snapshot.enabled || ownedLifetime.closed) return;
+    const excerpt = signal === "finished" && snapshot.response_previews_enabled === true && response
+      ? Array.from(response.slice(0, 8000)).slice(0, 4000).join("") : undefined;
     const epoch = snapshot.epoch;
     let cursor = cursors.get(key);
     if (!cursor) { cursor = { tail: Promise.resolve() }; cursors.set(key, cursor); }
@@ -99,6 +102,7 @@ export function createAttentionRun(owner: { tabId: string; agentId: string | nul
       }
       const send = (kind: AttentionSignal, why?: AttentionReason, id?: string) => invoke("attention_publish", {
         publication: { epoch, source, run_id: runId, sequence: ++ownedCursor.sequence!, signal: kind, ...(why ? { reason: why } : {}), ...(id ? { incident_id: id } : {}) },
+        ...(kind === "finished" && snapshot.enabled && snapshot.response_previews_enabled === true && excerpt ? { responsePreview: excerpt } : {}),
       });
       if (observedEpoch !== epoch) {
         await send("started");
@@ -110,11 +114,11 @@ export function createAttentionRun(owner: { tabId: string; agentId: string | nul
       if (!eligible()) return;
     }).catch(() => { ownedCursor.sequence = undefined; diagnostic(); });
   }
-  function outcome(signal: "finished" | "failed") {
+  function outcome(signal: "finished" | "failed", response?: string) {
     if (settled || incident) return;
-    if (cancelling) { deferredOutcome = () => outcome(signal); return; }
+    if (cancelling) { deferredOutcome = () => outcome(signal, response); return; }
     settled = true;
-    publish(signal, signal === "finished" ? "response_finished" : "run_failed");
+    publish(signal, signal === "finished" ? "response_finished" : "run_failed", undefined, response);
   }
   return {
     runId,
@@ -129,7 +133,7 @@ export function createAttentionRun(owner: { tabId: string; agentId: string | nul
       if (snapshot.enabled && incidentEpoch === snapshot.epoch) publish("resumed", undefined, id);
       else if (snapshot.enabled && observedEpoch !== snapshot.epoch) publish("started");
     },
-    finished() { outcome("finished"); },
+    finished(response?: string) { outcome("finished", response); },
     failed() { outcome("failed"); },
     beginCancellation() { cancelling = true; },
     cancellationFailed() { cancelling = false; const outcome = deferredOutcome; deferredOutcome = undefined; outcome?.(); },

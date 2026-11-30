@@ -11,6 +11,7 @@ use tauri::ipc::{Channel, JavaScriptChannelId};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 const ENABLED_KEY: &str = "ccie_attention_companion_enabled";
+const PREVIEWS_KEY: &str = "ccie_attention_response_previews";
 const INVALID_SOURCE: &str = "Invalid attention source";
 
 #[derive(Clone, Copy)]
@@ -33,28 +34,56 @@ fn check_caller(label: &str, operation: CallerOperation) -> Result<(), String> {
 
 /// Shared with startup. A missing/malformed preference is off; SQLite failures are not hidden.
 pub(crate) fn read_enabled_preference(db: &Connection) -> Result<bool, String> {
+    read_boolean_preference(db, ENABLED_KEY)
+}
+
+pub(crate) fn read_response_preview_preference(db: &Connection) -> Result<bool, String> {
+    read_boolean_preference(db, PREVIEWS_KEY)
+}
+
+fn read_boolean_preference(db: &Connection, key: &str) -> Result<bool, String> {
     super::ensure_app_flags_table(db).map_err(|_| "Unable to read attention preference")?;
     let enabled: Option<bool> = db
-        .query_row(
-            "SELECT value FROM app_flags WHERE key = ?1",
-            [ENABLED_KEY],
-            |row| {
-                Ok(matches!(
-                    row.get_ref(0)?,
-                    rusqlite::types::ValueRef::Text(b"1" | b"true")
-                ))
-            },
-        )
+        .query_row("SELECT value FROM app_flags WHERE key = ?1", [key], |row| {
+            Ok(matches!(
+                row.get_ref(0)?,
+                rusqlite::types::ValueRef::Text(b"1" | b"true")
+            ))
+        })
         .optional()
         .map_err(|_| "Unable to read attention preference")?;
     Ok(enabled.unwrap_or(false))
 }
 
 pub(crate) fn write_enabled_preference(db: &Connection, enabled: bool) -> Result<(), String> {
+    write_boolean_preference(db, ENABLED_KEY, enabled)
+}
+
+pub(crate) fn write_response_preview_preference(
+    db: &Connection,
+    enabled: bool,
+) -> Result<(), String> {
+    write_boolean_preference(db, PREVIEWS_KEY, enabled)
+}
+
+fn write_boolean_preference(db: &Connection, key: &str, enabled: bool) -> Result<(), String> {
     super::ensure_app_flags_table(db).map_err(|_| "Unable to save attention preference")?;
-    db.execute("INSERT INTO app_flags(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![ENABLED_KEY, if enabled { "1" } else { "0" }])
+    db.execute("INSERT INTO app_flags(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![key, if enabled { "1" } else { "0" }])
         .map_err(|_| "Unable to save attention preference")?;
     Ok(())
+}
+
+pub(crate) fn persist_response_previews(
+    db: &Connection,
+    manager: &AttentionManager,
+    enabled: bool,
+) -> Result<AttentionSnapshot, String> {
+    // An opt-out is effective for this session even when disk persistence fails.
+    if !enabled {
+        manager.set_response_previews_enabled(false);
+    }
+    write_response_preview_preference(db, enabled)?;
+    Ok(manager.set_response_previews_enabled(enabled))
 }
 
 pub(crate) fn persist_enabled(
@@ -525,11 +554,22 @@ pub async fn attention_set_enabled(
 }
 
 #[tauri::command]
+pub async fn attention_set_response_previews(
+    app: AppHandle,
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<AttentionSnapshot, String> {
+    check_caller(window.label(), CallerOperation::MainOnly)?;
+    crate::attention::presentation::set_response_previews(&app, enabled).await
+}
+
+#[tauri::command]
 pub fn attention_publish(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     publication: AttentionPublication,
+    response_preview: Option<String>,
 ) -> Result<AttentionSnapshot, String> {
     check_caller(window.label(), CallerOperation::MainOnly)?;
     let db = state.db.lock();
@@ -537,7 +577,7 @@ pub fn attention_publish(
     let revision = state.attention.snapshot().revision;
     let snapshot = state
         .attention
-        .publish(publication)
+        .publish_with_preview(publication, response_preview.as_deref())
         .map_err(|_| "Attention publication rejected")?;
     drop(db);
     broadcast_if_changed(&app, revision, &snapshot);

@@ -10,8 +10,9 @@ fn attention_multiple_rows_grow_then_scroll_without_moving_top() {
     };
     let one = panel_frame_for_rows(screen, screen, 32.0, true, 1);
     let many = panel_frame_for_rows(screen, screen, 32.0, true, 200);
-    assert_eq!(one.height, 128.0);
-    assert_eq!(many.height, 420.0);
+    assert_eq!(one.height, 208.0);
+    assert_eq!(one.width, 600.0);
+    assert_eq!(many.height, 520.0);
     assert_eq!(one.y + one.height, many.y + many.height);
 }
 

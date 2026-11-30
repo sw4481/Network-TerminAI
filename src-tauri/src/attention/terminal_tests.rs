@@ -12,6 +12,7 @@ fn hook(manager: &AttentionManager, session: &str, event: AgentHookEvent) -> Hoo
         pty_generation: "generation".into(),
         session_id: session.into(),
         event,
+        response_preview: None,
     }
 }
 

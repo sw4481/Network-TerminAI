@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
+import { readFileSync } from "node:fs";
 import type { AttentionNotice, AttentionSnapshot } from "./attention";
 import capability from "../../../src-tauri/capabilities/attention.json";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), channels: [] as { onmessage: (message: unknown) => void; id: number }[] }));
@@ -31,9 +32,48 @@ beforeEach(() => {
   mocks.channels.length = 0; mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async command => command === "attention_get_state" ? state() : undefined);
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("attention island", () => {
+  it("renders bounded plain-text previews, source context, status and epoch-millisecond time", async () => {
+    render(<AttentionWindow />); await hydrated();
+    const timestamp = Date.UTC(2026, 10, 30, 12, 34);
+    update({ ...state(2, [{ ...notice("preview", "finished"), timestamp,
+      preview: '<img src=x onerror="alert(1)"> **Synthetic response** '.repeat(20) }]),
+      response_previews_enabled: true, source_labels: { preview: "Network Architect · /bin/zsh" } } as AttentionSnapshot);
+    keyboard();
+    const row = screen.getByRole("listitem");
+    expect(within(row).getByText("Network Architect")).toBeInTheDocument();
+    expect(within(row).getByText("/bin/zsh")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Open Network Architect · /bin/zsh" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Dismiss Network Architect · /bin/zsh" })).toBeInTheDocument();
+    expect(within(row).getByText("Response finished")).toBeInTheDocument();
+    expect(row.querySelector(".attention-preview")?.textContent).toHaveLength(280);
+    expect(row.querySelector(".attention-preview")?.textContent).toContain('<img src=x onerror="alert(1)">');
+    expect(row.querySelector("img, b, script")).toBeNull();
+    expect(row.querySelector("time")).toHaveAttribute("datetime", new Date(timestamp).toISOString());
+    update({ ...state(3, [{ ...notice("preview"), preview: "Private synthetic preview" }]), response_previews_enabled: false } as AttentionSnapshot);
+    expect(screen.queryByText("Private synthetic preview")).not.toBeInTheDocument();
+    expect(screen.getByRole("listitem").querySelector(".attention-preview")).toBeNull();
+    update(state(4, [{ ...notice("fallback"), preview: "Hidden without explicit opt-in" }]));
+    expect(screen.getByRole("listitem").querySelector(".attention-preview")).toBeNull();
+  });
+  it("shows relative notice ages without a background timer", async () => {
+    const now = Date.UTC(2026, 10, 30, 12, 34);
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    render(<AttentionWindow />); await hydrated(); keyboard();
+    for (const [index, [offset, age]] of ([[0, "Just now"], [5 * 60_000, "5m ago"], [2 * 3600_000, "2h ago"], [3 * 86400_000, "3d ago"]] as const).entries()) {
+      update(state(index + 2, [{ ...notice("age"), timestamp: now - offset }]));
+      expect(screen.getByRole("listitem").querySelector("time")).toHaveTextContent(age);
+    }
+  });
+  it("caps multirow geometry to the viewport with scroll access and two preview lines", () => {
+    const css = readFileSync("src/features/attention/AttentionWindow.css", "utf8");
+    expect(css).toContain("max-height: min(520px, 100dvh)");
+    expect(css).toMatch(/\.attention-rows\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/);
+    expect(css).toMatch(/\.attention-preview\s*\{[^}]*-webkit-line-clamp: 2;[^}]*max-height: 38px;/);
+    expect(css).toContain("background: transparent");
+  });
   it("grants no plugin permissions, including legacy unscoped event listening", () => {
     expect(capability.windows).toEqual(["attention"]);
     expect(capability.permissions).toEqual([]);

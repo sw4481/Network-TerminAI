@@ -77,7 +77,7 @@ fn main() {
 
     if std::env::args().any(|arg| arg == "--interactive") {
         if std::env::args().any(|arg| arg == "--expanded") {
-            macos::expand_preview().expect("intentional interactive expansion");
+            macos::set_expanded(true, false).expect("passive interactive expansion");
         }
         let windows = app.windows();
         if let Some(window) = windows
@@ -188,12 +188,7 @@ fn main() {
     let buttons = native_buttons(&view);
     let source = buttons
         .iter()
-        .find(|button| {
-            button
-                .title()
-                .to_string()
-                .starts_with("Open Synthetic terminal")
-        })
+        .find(|button| button.title().to_string().eq("Open"))
         .expect("native source button");
     // SAFETY: A nil sender has no type requirement; the retained button stays alive during the click.
     unsafe { source.performClick(None) };
@@ -229,12 +224,7 @@ fn main() {
         let view = panel.contentView().unwrap();
         native_buttons(&view)
             .into_iter()
-            .find(|button| {
-                button
-                    .title()
-                    .to_string()
-                    .starts_with("Open Synthetic terminal")
-            })
+            .find(|button| button.title().to_string().eq("Open"))
             .expect("destructive source action")
     };
     // SAFETY: Retained button, nil sender. The action deliberately destroys its own panel.

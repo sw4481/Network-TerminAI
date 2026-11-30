@@ -6,6 +6,10 @@ import "./AttentionWindow.css";
 type Snapshot = AttentionSnapshot & { source_labels?: Record<string, string> };
 type Update = { type: "state"; state: Snapshot } | { type: "keyboard" };
 const empty: Snapshot = { enabled: false, epoch: "", revision: -1, notices: [] };
+function sourceStatus(notice: AttentionNotice) {
+  return notice.kind === "needs_input" ? (notice.confidence === "heuristic" ? "Possible input needed" : "Needs input")
+    : notice.kind === "failed" ? "Failed" : notice.label;
+}
 function sourceName(notice: AttentionNotice, captions?: Record<string, string>) {
   return captions?.[notice.notice_id] || (notice.source.kind === "agent_panel"
     ? notice.source.agent_id.replace(/[-_]+/g, " ")
@@ -85,23 +89,37 @@ export function AttentionWindow() {
     aria-label="Attention companion"
     onMouseEnter={() => { if (!mode.current.expanded) resize(true); }}
     onMouseLeave={() => { if (!mode.current.keyboard) resize(false); }}>
-    <button className="attention-summary" aria-expanded={expanded} aria-controls="attention-rows"
+    <button className="attention-summary" aria-label={summary} aria-expanded={expanded} aria-controls="attention-rows"
       onClick={() => resize(!mode.current.keyboard, true)}>
-      <span aria-hidden="true" className="attention-mark">{count ? "!" : "—"}</span>
-      <span>{summary}</span><span aria-hidden="true">{expanded ? "⌃" : "⌄"}</span>
+      <span aria-hidden="true" className="attention-mark">✦</span>
+      <span className="attention-summary-copy"><strong>{count ? sourceName(rows[0], snapshot.source_labels) : "TerminAI"}</strong>
+        {!expanded && <span>{count ? sourceStatus(rows[0]) : summary}</span>}</span>
+      {count > 0 && <span className="attention-count" aria-hidden="true">{count}</span>}
+      <span className="attention-chevron" aria-hidden="true">{expanded ? "⌃" : "⌄"}</span>
     </button>
     {expanded && <div id="attention-rows" className="attention-rows" role="region" aria-label="Source updates" tabIndex={0}>
       {count === 0 ? <p className="attention-quiet">No sources need attention.</p> : <ul>
         {rows.map((notice, index) => {
           const name = sourceName(notice, snapshot.source_labels);
-          const status = notice.kind === "needs_input" ? (notice.confidence === "heuristic" ? "Possible input needed" : "Needs input")
-            : notice.kind === "failed" ? "Failed" : notice.label;
+          const [primary, ...context] = name.split(" · ");
+          const secondary = context.join(" · ") || (notice.source.kind === "agent_panel" ? "Agent" : "Terminal");
+          const status = sourceStatus(notice);
+          const preview = snapshot.response_previews_enabled === true ? Array.from(notice.preview?.trim() ?? "").slice(0, 280).join("") : "";
+          const date = new Date(notice.timestamp);
+          const hasTime = Number.isFinite(date.getTime());
+          const minutes = Math.max(0, Math.floor((Date.now() - notice.timestamp) / 60_000));
+          const age = minutes < 1 ? "Just now" : minutes < 60 ? `${minutes}m ago`
+            : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`;
           return <li key={notice.notice_id}>
-            <div className="attention-row-heading"><span aria-hidden="true" className={`attention-status ${notice.kind}`}>{notice.kind === "finished" ? "✓" : "!"}</span>
-              <div><strong>{name}</strong><p>{status}</p></div></div>
+            <div className="attention-row-heading"><span aria-hidden="true" className="attention-avatar">{notice.source.kind === "agent_panel" ? "✦" : ">_"}</span>
+              <div className="attention-source"><strong>{primary}</strong><span>{secondary}</span></div>
+              {hasTime && <time dateTime={date.toISOString()} title={date.toLocaleString()}>{age}</time>}
+            </div>
+            <p className={`attention-status ${notice.kind}`}>{status}</p>
+            {preview && <p className="attention-preview">{preview}</p>}
             <div className="attention-actions">
-              <button ref={index === 0 ? firstAction : undefined} aria-label={`Open ${name}`} onClick={() => void action("attention_activate", notice.notice_id)}>Open source</button>
-              <button aria-label={`Dismiss ${name}`} onClick={() => void action("attention_dismiss", notice.notice_id)}>Dismiss</button>
+              <button ref={index === 0 ? firstAction : undefined} aria-label={`Open ${name}`} onClick={() => void action("attention_activate", notice.notice_id)}><span aria-hidden="true">↗</span> Open</button>
+              <button aria-label={`Dismiss ${name}`} onClick={() => void action("attention_dismiss", notice.notice_id)}><span aria-hidden="true">×</span> Dismiss</button>
             </div>
           </li>;
         })}

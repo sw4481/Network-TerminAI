@@ -277,20 +277,45 @@ pub fn install_with_companion_chaining(
     token: &str,
     epoch: &str,
 ) -> Result<InstallOutcome> {
-    install_companion(port, token, epoch, true)
+    install_companion(port, token, epoch, true, false)
 }
 
 pub fn install_with_companion(port: u16, token: &str, epoch: &str) -> Result<InstallOutcome> {
-    install_companion(port, token, epoch, false)
+    install_with_companion_preview(port, token, epoch, false)
 }
 
-fn install_companion(port: u16, token: &str, epoch: &str, opt_in: bool) -> Result<InstallOutcome> {
+pub fn install_with_companion_preview(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    previews_enabled: bool,
+) -> Result<InstallOutcome> {
+    install_companion(port, token, epoch, false, previews_enabled)
+}
+
+fn install_companion(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    opt_in: bool,
+    previews_enabled: bool,
+) -> Result<InstallOutcome> {
     let python = crate::claude_hooks::companion_runtime()?;
     let dir = app_dir()?;
     let path = codex_config_path()?;
-    install_companion_at(port, token, epoch, opt_in, &python, &dir, &path)
+    install_companion_preview_at(
+        port,
+        token,
+        epoch,
+        opt_in,
+        &python,
+        &dir,
+        &path,
+        previews_enabled,
+    )
 }
 
+#[cfg(test)]
 fn install_companion_at(
     port: u16,
     token: &str,
@@ -300,8 +325,24 @@ fn install_companion_at(
     dir: &std::path::Path,
     path: &std::path::Path,
 ) -> Result<InstallOutcome> {
+    install_companion_preview_at(port, token, epoch, opt_in, python, dir, path, false)
+}
+
+fn install_companion_preview_at(
+    port: u16,
+    token: &str,
+    epoch: &str,
+    opt_in: bool,
+    python: &std::path::Path,
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    previews_enabled: bool,
+) -> Result<InstallOutcome> {
     let helper = dir.join("agent-hook-helper.py");
-    let argv = companion_notify_argv(port, token, epoch, python, &helper)?;
+    let mut argv = companion_notify_argv(port, token, epoch, python, &helper)?;
+    if previews_enabled {
+        argv.push("--response-previews".into());
+    }
     // Preserve parse/read failures rather than overwriting an unreadable config.
     let existing = match std::fs::read_to_string(path) {
         Ok(s) => Some(s),
@@ -445,6 +486,10 @@ mod chain_tests;
 #[cfg(test)]
 #[path = "codex_hooks_companion_tests.rs"]
 mod companion_tests;
+
+#[cfg(test)]
+#[path = "codex_hook_preview_tests.rs"]
+mod preview_tests;
 
 #[cfg(test)]
 mod tests {

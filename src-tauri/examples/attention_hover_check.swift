@@ -34,7 +34,7 @@ func verifyHover(_ id: CGWindowID) -> Bool {
     let matched: Bool = {
         defer { restored = movePointer(original) }
         print("Initial synthetic window bounds: \(initial)")
-        let outside = CGPoint(x: initial.midX - 240, y: initial.minY + 200)
+        let outside = CGPoint(x: initial.midX - 340, y: initial.minY + 240)
         guard movePointer(outside),
               movePointer(CGPoint(x: initial.midX, y: initial.minY + 12)),
               let entered = windowBounds(id),
@@ -42,7 +42,7 @@ func verifyHover(_ id: CGWindowID) -> Bool {
               movePointer(CGPoint(x: exited.midX, y: exited.minY + 12)),
               let reentered = windowBounds(id) else { return false }
         print("Real tracking-area heights: entered=\(entered.height), exited=\(exited.height), reentered=\(reentered.height)")
-        return entered.height == 128 && exited.height == 34 && reentered.height == 128
+        return entered.height == 208 && exited.height == 44 && reentered.height == 208
     }()
     if !restored { print("FAIL: original pointer restoration could not be verified") }
     return matched && restored

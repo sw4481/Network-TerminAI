@@ -7,11 +7,22 @@ use tauri::{
 
 #[path = "placement.rs"]
 pub mod placement;
-use placement::{placement, Placement, Presentation};
+use placement::{placement_for_count, Placement, Presentation};
 
 const LABEL: &str = "attention";
 // Presentation geometry only; notices remain exclusively in the shared attention manager.
 static MODE: Mutex<Presentation> = Mutex::new(Presentation::new());
+static ROW_COUNT: Mutex<usize> = Mutex::new(0);
+
+/// Presentation sizing only; called under the controller's serialized transition gate.
+pub fn refresh_geometry(app: &AppHandle, count: usize) -> Result<(), String> {
+    *ROW_COUNT.lock() = count;
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let expanded = MODE.lock().expanded;
+        position(app, &window, expanded)?;
+    }
+    Ok(())
+}
 
 fn position(app: &AppHandle, window: &WebviewWindow, expanded: bool) -> Result<(), String> {
     let monitor = app
@@ -19,7 +30,7 @@ fn position(app: &AppHandle, window: &WebviewWindow, expanded: bool) -> Result<(
         .map_err(|e| e.to_string())?
         .ok_or("Windows did not report a primary monitor")?;
     let work = monitor.work_area();
-    let frame = placement(
+    let frame = placement_for_count(
         Placement {
             x: monitor.position().x,
             y: monitor.position().y,
@@ -34,6 +45,7 @@ fn position(app: &AppHandle, window: &WebviewWindow, expanded: bool) -> Result<(
         },
         monitor.scale_factor(),
         expanded,
+        *ROW_COUNT.lock(),
     )?;
     window
         .set_size(PhysicalSize::new(frame.width, frame.height))
@@ -66,7 +78,7 @@ pub fn ensure_window(app: &AppHandle) -> Result<(), String> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .inner_size(230.0, 40.0)
+        .inner_size(300.0, 44.0)
         .build()
         .map_err(|e| format!("Could not create attention window: {e}"))?;
     if let Err(error) = position(app, &window, false) {

@@ -51,6 +51,14 @@ async fn apply_current(app: &AppHandle, snapshot: &AttentionSnapshot) -> Result<
                         .cloned()
                         .unwrap_or_else(|| "Source".into()),
                     status: notice.label.clone(),
+                    preview: notice.preview.clone(),
+                    kind: match notice.kind {
+                        super::AttentionKind::Finished => "finished",
+                        super::AttentionKind::NeedsInput => "needs_input",
+                        super::AttentionKind::Failed => "failed",
+                    }
+                    .into(),
+                    timestamp: notice.timestamp,
                 })
                 .collect(),
         };
@@ -84,6 +92,8 @@ async fn apply_current(app: &AppHandle, snapshot: &AttentionSnapshot) -> Result<
     {
         // This runs on the async runtime, not a synchronous WebView2 event handler.
         if snapshot.enabled {
+            super::windows::refresh_geometry(app, snapshot.notices.len())
+                .map_err(|_| "Unable to size attention presenter".to_string())?;
             super::windows::ensure_window(app)
         } else {
             super::windows::destroy(app)
@@ -143,10 +153,24 @@ fn refresh_hooks_now(app: &AppHandle) {
     let Some((port, token)) = connection else {
         return;
     };
-    if crate::claude_hooks::install_with_companion(port, &token, &snapshot.epoch).is_err() {
+    if crate::claude_hooks::install_with_companion_preview(
+        port,
+        &token,
+        &snapshot.epoch,
+        snapshot.response_previews_enabled,
+    )
+    .is_err()
+    {
         log::warn!("Attention coding hook adapter is unavailable");
     }
-    if crate::codex_hooks::install_with_companion(port, &token, &snapshot.epoch).is_err() {
+    if crate::codex_hooks::install_with_companion_preview(
+        port,
+        &token,
+        &snapshot.epoch,
+        snapshot.response_previews_enabled,
+    )
+    .is_err()
+    {
         log::warn!("Attention coding hook adapter is unavailable");
     }
 }
@@ -256,6 +280,31 @@ pub(crate) async fn set_enabled(
         attention::broadcast_snapshot(app, &snapshot);
     }
     Ok(snapshot)
+}
+
+pub(crate) async fn set_response_previews(
+    app: &AppHandle,
+    enabled: bool,
+) -> Result<AttentionSnapshot, String> {
+    let _transition = TRANSITIONS.lock().await;
+    let (result, snapshot) = {
+        let state = app.state::<AppState>();
+        let result =
+            attention::persist_response_previews(&state.db.lock(), &state.attention, enabled);
+        (result, state.attention.snapshot())
+    };
+    if enabled && result.is_err() {
+        return result;
+    }
+    if apply_current(app, &snapshot).await.is_err() {
+        // Never leave stale private text visible after a failed privacy transition.
+        let off = force_off(app).await;
+        attention::broadcast_snapshot(app, &off);
+        return Err("Unable to update response preview presentation".into());
+    }
+    refresh_hooks_now(app);
+    attention::broadcast_snapshot(app, &snapshot);
+    result.map(|_| snapshot)
 }
 
 /// Read startup state after taking the gate, so a late restore cannot undo a user's disable.

@@ -680,7 +680,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           } }));
         }
         turn.settled = true;
-        turn.attention.finished();
+        turn.attention.finished(event.response);
         void saveCanvasStatus(turn, "completed");
         if (event.response.trim()) void saveAiMessage({
           tabId: turn.tabId, agentId: turn.agentId, role: "assistant",
@@ -1178,7 +1178,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             useDiagramStore.getState().addDiagram(event);
             window.dispatchEvent(new CustomEvent("ccie:open-diagram-panel"));
           } else if (event.type === "final") {
-            turn.attention.finished();
+            turn.attention.finished(event.response);
             turn.settled = true;
             appendToken(keyForTurn, event.response);
             setStreaming(keyForTurn, false);
@@ -1208,7 +1208,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               appendToken(keyForTurn, event.text);
               streamedCurrentGeneration = true;
             } else if (event.type === "final") {
-              turn.attention.finished();
+              turn.attention.finished(event.response);
               turn.settled = true;
               if (!streamOutputForTurn || !streamedCurrentGeneration) {
                 appendToken(keyForTurn, event.response);
@@ -1308,11 +1308,13 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             });
           } else if (event.type === "done") {
             if (turn.paused) return;
-            turn.attention.finished();
+            // Reuse the completed assistant text; never request another model response.
+            const msgs = useChatStore.getState().messages[keyForTurn] || [];
+            const finalAssistant = [...msgs].reverse().find(message => message.role === "assistant");
+            turn.attention.finished(finalAssistant?.content);
             turn.settled = true;
             setStreaming(keyForTurn, false);
             // Persist the final assistant text turn (latest assistant message in bucket).
-            const msgs = useChatStore.getState().messages[keyForTurn] || [];
             for (let i = msgs.length - 1; i >= 0; i--) {
               if (msgs[i].role === "assistant" && msgs[i].content.trim()) {
                 // Fire-and-forget DB save; the id is new-per-session so the DB row

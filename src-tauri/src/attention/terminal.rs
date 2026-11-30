@@ -26,6 +26,8 @@ pub struct HookPayload {
     pub pty_generation: String,
     pub session_id: String,
     pub event: AgentHookEvent,
+    #[serde(default)]
+    pub response_preview: Option<String>,
 }
 
 pub struct AgentHook {
@@ -112,15 +114,24 @@ fn apply_hook(
     let context = manager.source_context(source);
     let sequence = context.as_ref().map_or(0, |c| c.sequence);
     let publish = |run_id: String, sequence, signal, incident_id, reason| {
-        manager.publish(AttentionPublication {
-            epoch: hook.epoch.clone(),
-            source: source.clone(),
-            run_id,
-            sequence,
-            signal,
-            incident_id,
-            reason,
-        })
+        manager.publish_with_preview(
+            AttentionPublication {
+                epoch: hook.epoch.clone(),
+                source: source.clone(),
+                run_id,
+                sequence,
+                signal,
+                incident_id,
+                reason,
+            },
+            if signal == AttentionSignal::Finished {
+                hook.response_preview
+                    .as_deref()
+                    .filter(|text| text.len() <= 16000)
+            } else {
+                None
+            },
+        )
     };
     if hook.event == AgentHookEvent::UserPromptSubmit {
         return publish(

@@ -11,12 +11,13 @@ vi.mock("@tauri-apps/api/core", () => ({ Channel: class { onmessage?: (event: un
 vi.mock("@tauri-apps/api/event", () => ({ listen: (...args: unknown[]) => mocks.listen(...args) }));
 import { AgentPanel } from "./AgentPanel";
 let dispose: () => void;
+let previewOptIn = false;
 let failResume = false;
 let failCancel = false;
 let mode: string | undefined = "react-code";
 const makeAgent = (id: string) => ({ id, name: id, description: "", systemPrompt: "", attachedSkills: [], attachedMcpServers: [], attachedTools: mode === "react" ? [{ id: "tool", catalog: "catalog", defaultBlastRadiusAllowed: "low", vaultEntry: "" }] : [], allowedCommands: [], body: "", path: `/agents/${id}`, executionMode: mode }) as Agent;
 const baseInvoke = (command: string) => {
-  if (command === "attention_get_state") return Promise.resolve({ enabled: true, epoch: "epoch", revision: 1, notices: [] });
+  if (command === "attention_get_state") return Promise.resolve({ enabled: true, epoch: "epoch", revision: 1, notices: [], response_previews_enabled: previewOptIn });
   if (command === "attention_source_sequence") return Promise.resolve(null);
   if (command === "agents_list") return Promise.resolve([makeAgent("network-architect"), makeAgent("other")]);
   if (command === "ai_messages_by_tab_agent") return Promise.resolve([]);
@@ -49,7 +50,7 @@ const terminal: ReactEvent = { type: "terminal_fix_approval_request", thread_id:
 beforeEach(async () => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   mocks.invoke.mockReset(); mocks.listen.mockReset(); mocks.listen.mockResolvedValue(vi.fn());
-  failResume = false; failCancel = false; mode = "react-code";
+  previewOptIn = false; failResume = false; failCancel = false; mode = "react-code";
   mocks.invoke.mockImplementation(baseInvoke);
   useAgentsStore.setState({ agents: [], activeAgentByTab: {}, pendingMentionByTab: {} });
   useChatStore.setState({ messages: {}, streaming: {}, error: {}, pendingSources: {} });
@@ -57,6 +58,23 @@ beforeEach(async () => {
 });
 afterEach(() => { dispose(); });
 describe("AgentPanel attention ownership and explicit transitions", () => {
+  it.each(["react-code", "code", "react", undefined])("forwards the actual completed %s answer only after preview opt-in without a second model request", async execution => {
+    dispose(); previewOptIn = true; dispose = await initializeAttention(); mode = execution;
+    render(<AgentPanel tabId="preview" isOpen onToggle={() => {}} />); await send("Synthetic user request");
+    const command = execution === "code" ? "agent_code_exec_run" : execution === "react" ? "agent_react_run" : execution ? "agent_react_code_run" : "agent_chat_stream";
+    act(() => {
+      if (execution === undefined) {
+        channel(command).onmessage({ type: "token", text: "Synthetic accumulated " });
+        channel(command).onmessage({ type: "token", text: "final answer" });
+        channel(command).onmessage({ type: "done" });
+      } else channel(command).onmessage({ type: "final", response: "Synthetic exact final answer" });
+    });
+    await waitFor(() => expect(signals()).toEqual(["started", "finished"]));
+    const publications = mocks.invoke.mock.calls.filter(([name]) => name === "attention_publish");
+    expect(publications[1][1].responsePreview).toBe(execution === undefined ? "Synthetic accumulated final answer" : "Synthetic exact final answer");
+    expect(publications[0][1]).not.toHaveProperty("responsePreview");
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === command)).toHaveLength(1);
+  });
   it.each(["manual", "navigation", "invoke", "prefill"])("delayed saved binding cannot overwrite explicit %s agent selection", async selection => {
     let resolveBinding!: (row: { agentId: string }) => void;
     mocks.invoke.mockImplementation(command => command === "agent_session_get" ? new Promise(resolve => { resolveBinding = resolve; }) : baseInvoke(command));

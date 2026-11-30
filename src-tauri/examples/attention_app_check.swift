@@ -21,7 +21,7 @@ func findOpen(_ root: AXUIElement, depth: Int = 0, budget: inout Int) -> AXUIEle
     guard depth < 24, budget > 0 else { return nil }
     budget -= 1
     if text(root, kAXRoleAttribute as CFString) == (kAXButtonRole as String),
-       text(root, kAXTitleAttribute as CFString).hasPrefix("Open ") { return root }
+       (text(root, kAXTitleAttribute as CFString) == "Open" || text(root, kAXTitleAttribute as CFString).hasPrefix("Open ")) { return root }
     for child in elements(root, kAXChildrenAttribute as CFString) {
         if let button = findOpen(child, depth: depth + 1, budget: &budget) { return button }
     }

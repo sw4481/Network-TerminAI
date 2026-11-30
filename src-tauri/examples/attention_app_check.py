@@ -26,7 +26,7 @@ const settings=async value=>{document.querySelector('.tab-settings')?.click();co
 """
 STEPS = {
     "ready": "await wait(()=>document.querySelector('.tab-settings')&&window.__TAURI_INTERNALS__,20000);return {ok:true};",
-    "enable": "const s=await settings(true);return {ok:s.enabled===true};",
+    "enable": "const s=await settings(true);const p=await invoke('attention_set_response_previews',{enabled:true});return {ok:s.enabled===true&&p.response_previews_enabled===true};",
     "waiting": """const {useTabs}=await import('/src/state/tabsStore.ts');const tab=await wait(()=>useTabs.getState().activeTabId);const s=await invoke('attention_get_state');
 const source={kind:'agent_panel',tab_id:tab,agent_id:'general'};const sequence=await invoke('attention_source_sequence',{source});if(sequence!=null&&sequence!==0)throw Error('source-not-fresh');
 const f={source,epoch:s.epoch,run_id:'attention-runtime-'+crypto.randomUUID()};window.__attentionRuntimeFixture=f;
@@ -39,11 +39,12 @@ try{await wait(()=>document.hasFocus()&&focused());}catch{}const s=await invoke(
 return {ok:document.hasFocus()&&focused()&&pending,bucket_rendered:[...document.querySelectorAll('[data-attention-bucket]')].some(e=>e.getAttribute('data-attention-bucket')===key),bucket_focused:focused(),input_pending:pending,document_focused:document.hasFocus()};""",
     "finished": """const f=window.__attentionRuntimeFixture;
 await invoke('attention_publish',{publication:{...f,sequence:3,signal:'resumed',incident_id:'runtime-approval',reason:null}});
-await invoke('attention_publish',{publication:{...f,sequence:4,signal:'finished',incident_id:null,reason:'run_finished'}});
-await new Promise(r=>setTimeout(r,250));const s=await invoke('attention_get_state');return {ok:s.notices.some(n=>n.run_id===f.run_id&&n.kind==='finished')};""",
+await invoke('attention_publish',{publication:{...f,sequence:4,signal:'finished',incident_id:null,reason:'run_finished'},responsePreview:'Synthetic preview: OSPF neighbors synchronized and the requested checks completed.'});
+await new Promise(r=>setTimeout(r,250));const s=await invoke('attention_get_state');return {ok:s.notices.some(n=>n.run_id===f.run_id&&n.kind==='finished'&&n.preview==='Synthetic preview: OSPF neighbors synchronized and the requested checks completed.')};""",
     "finished_visit": """const f=window.__attentionRuntimeFixture;const focused=()=>document.activeElement?.closest('[data-attention-bucket]')?.getAttribute('data-attention-bucket')===f.source.tab_id+'::general';
 await wait(async()=>{const s=await invoke('attention_get_state');return document.hasFocus()&&focused()&&!s.notices.some(n=>n.run_id===f.run_id);});
 const cleared=!(await invoke('attention_get_state')).notices.some(n=>n.run_id===f.run_id);return {ok:document.hasFocus()&&focused()&&cleared,document_focused:document.hasFocus(),bucket_focused:focused(),finished_cleared:cleared};""",
+    "preview_off": "const f=window.__attentionRuntimeFixture;const s=await invoke('attention_set_response_previews',{enabled:false});return {ok:s.response_previews_enabled===false&&s.notices.some(n=>n.run_id===f.run_id&&n.kind==='finished'&&n.preview==null)};",
     "disable": "const s=await settings(false);return {ok:s.enabled===false&&s.notices.length===0};",
     "cleanup": "await invoke('attention_set_enabled',{enabled:false});return {ok:true};",
 }
@@ -247,6 +248,7 @@ def main():
         require_native(main_minimized=True, panel_on_screen=True)
         evaluate("expand")
         require_native(main_minimized=True, panel_on_screen=True)
+        evaluate("preview_off")
         native("open")
         evaluate("finished_visit")
         require_native(main_minimized=False)

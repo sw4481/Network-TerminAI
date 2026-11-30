@@ -53,7 +53,11 @@ The detector never writes. Paging already owned by terminal-agent command captur
 
 ## Privacy and SDK boundary
 
-Only bounded source labels and typed status/identity metadata reach the desktop presentation. Terminal output, chat bodies, tool arguments, credentials and raw hook input are not part of that presentation.
+By default, only bounded source labels and typed status/identity metadata reach the desktop presentation. **Show response previews** in Settings → General is a separate opt-in, off by default. When enabled, the expanded card may show up to 320 characters of plain-text final-response content. Known credential patterns, suspicious control text and oversized inputs are omitted; filtering is not a guarantee that private information is absent. Leave previews off on shared displays. Turning previews off immediately clears retained excerpts without dismissing the underlying notices; if saving fails, they remain off for that session and saving must be retried.
+
+AI Chat uses the actual final response, without another model call. Supported coding CLIs use only their direct completion-message fields; unavailable fields fall back to status-only notices. The companion does not scrape terminal buffers, open transcript files, collect tool arguments or render response HTML/Markdown. Excerpts remain memory-only. Existing coding CLI sessions may need restarting after toggling previews so their app-managed callbacks pick up the change.
+
+Both platforms use a compact 300×44 pill and an expanded, display-clamped card with source/context, status, time, optional excerpt and Open/Dismiss actions. macOS uses native AppKit; Windows uses its isolated WebView2 entry. Resizing, hover and keyboard actions do not change source ownership or approval state.
 
 The Windows attention view has no plugin permissions. Four custom presentation operations are allowed; legacy terminal, filesystem, vault and approval commands are not exposed. Updates use a typed channel bound to the invoking attention webview, not arbitrary global event subscriptions.
 

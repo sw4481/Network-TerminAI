@@ -2,40 +2,50 @@ html:has(.attention-island), body:has(.attention-island), #root:has(.attention-i
   margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent;
 }
 .attention-island {
-  --attention-bg: #171b23; --attention-text: #f0f3f8; --attention-muted: #b5bfce;
-  --attention-rule: #394353; --attention-focus: #b5d7ff;
+  --attention-bg: #191a1e; --attention-text: #f0f1f3; --attention-muted: #b7b9c2;
+  --attention-rule: #393b43; --attention-focus: #b5d7ff;
   --attention-input: #f4cc81; --attention-failure: #ffacae; --attention-finished: #b5d7ff;
-  --attention-action-bg: #252e3b; --attention-action-hover: #354257;
-  box-sizing: border-box; height: 100%; width: 100%; display: flex; flex-direction: column;
-  overflow: hidden; border: 1px solid var(--attention-rule); border-radius: 20px;
+  --attention-action-bg: #292b32; --attention-action-hover: #3a3d47;
+  box-sizing: border-box; max-height: min(520px, 100dvh); width: 100%; display: flex; flex-direction: column;
+  overflow: hidden; border: 1px solid var(--attention-rule); border-radius: 22px;
   background: var(--attention-bg); color: var(--attention-text);
   font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color-scheme: dark;
 }
+.attention-island.is-expanded { border-radius: 20px; }
 .attention-island *, .attention-island *::before, .attention-island *::after { box-sizing: border-box; }
 .attention-island button { font: inherit; color: inherit; cursor: pointer; }
 .attention-island button:focus-visible, .attention-island :focus-visible {
   outline: 2px solid var(--attention-focus); outline-offset: -3px;
 }
 .attention-summary { border: 0; background: transparent; display: flex; gap: 10px;
-  align-items: center; min-height: 38px; padding: 0 14px; flex-shrink: 0; width: 100%; text-align: left; }
-.attention-summary > :last-child { margin-left: auto; color: var(--attention-muted); }
-.attention-mark { font-weight: 700; width: 16px; text-align: center; }
+  align-items: center; height: 42px; padding: 0 14px; flex-shrink: 0; width: 100%; text-align: left; }
+.attention-mark { color: var(--attention-finished); font-size: 23px; flex-shrink: 0; }
+.attention-summary-copy { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 8px; }
+.attention-summary-copy strong, .attention-summary-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attention-summary-copy strong { font-size: 12px; font-weight: 600; }
+.attention-summary-copy > span { color: var(--attention-muted); font-size: 11px; }
+.attention-count { background: var(--attention-action-bg); border-radius: 10px; min-width: 21px; text-align: center; font-size: 11px; padding: 2px 5px; }
+.attention-chevron { color: var(--attention-muted); }
 .attention-rows { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .attention-rows ul { padding: 0; margin: 0; list-style: none; }
-.attention-rows li { padding: 12px 14px; border-top: 1px solid var(--attention-rule); }
-.attention-row-heading { display: flex; align-items: start; gap: 10px; }
-.attention-row-heading > div { min-width: 0; }
-.attention-row-heading strong { font-weight: 600; overflow-wrap: anywhere; display: -webkit-box;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.attention-row-heading p { color: var(--attention-muted); margin: 2px 0 0; overflow-wrap: anywhere; }
-.attention-status { font-weight: 700; flex-shrink: 0; color: var(--attention-input); }
+.attention-rows li { min-height: 164px; padding: 12px 18px; border-top: 1px solid var(--attention-rule); display: flex; flex-direction: column; align-items: start; gap: 7px; }
+.attention-row-heading { display: flex; align-items: center; gap: 10px; width: 100%; }
+.attention-avatar { flex-shrink: 0; width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--attention-rule); border-radius: 10px; background: var(--attention-action-bg, #292b32); color: var(--attention-finished, #b5d7ff); font-size: 18px; }
+.attention-source { min-width: 0; flex: 1; line-height: 16px; }
+.attention-source strong { font-size: 13px; font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attention-source > span { display: block; }
+.attention-source > span, .attention-row-heading time { color: var(--attention-muted); font-size: 11px; }
+.attention-row-heading time { flex-shrink: 0; }
+.attention-status { font-size: 11px; line-height: 18px; padding: 0 7px; margin: 0; border: 1px solid var(--attention-rule); border-radius: 6px; color: var(--attention-input); max-width: 100%; overflow-wrap: anywhere; }
 .attention-status.failed { color: var(--attention-failure); }
 .attention-status.finished { color: var(--attention-finished); }
-.attention-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 26px; }
-.attention-actions button { min-height: 30px; border: 1px solid var(--attention-rule);
-  border-radius: 6px; padding: 4px 10px; background: var(--attention-action-bg); }
+.attention-preview { margin: 0; color: var(--attention-text); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-height: 38px; }
+.attention-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.attention-actions button { min-height: 28px; border: 1px solid var(--attention-rule); border-radius: 7px; padding: 3px 10px; background: var(--attention-action-bg); font-size: 12px; }
+.attention-actions button span { margin-right: 3px; }
 .attention-actions button:last-child { background: transparent; color: var(--attention-muted); }
 .attention-actions button:hover { background: var(--attention-action-hover); }
 .attention-quiet, .attention-error { padding: 10px 14px; margin: 0; color: var(--attention-muted); }
 .attention-error { overflow-y: auto; max-height: 84px; font-size: 12px; color: var(--attention-failure); flex-shrink: 0; }
+@media (max-width: 360px) { .attention-summary-copy { display: block; } .attention-summary-copy > span { display: block; font-size: 10px; line-height: 12px; } .attention-row-heading time { font-size: 10px; } }
 @media (prefers-reduced-motion: reduce) { .attention-island * { animation: none !important; transition: none !important; } }

@@ -7,12 +7,24 @@ pub struct Placement {
     pub height: u32,
 }
 
-/// Center on the primary monitor, clamped inside its actual OS work area (including taskbars).
+/// Single-card convenience for the geometry regression harness.
+#[cfg(test)]
 pub fn placement(
     monitor: Placement,
     work: Placement,
     scale: f64,
     expanded: bool,
+) -> Result<Placement, String> {
+    placement_for_count(monitor, work, scale, expanded, 1)
+}
+
+/// Center on the primary monitor, clamped inside its OS work area (including taskbars).
+pub fn placement_for_count(
+    monitor: Placement,
+    work: Placement,
+    scale: f64,
+    expanded: bool,
+    count: usize,
 ) -> Result<Placement, String> {
     if !scale.is_finite() || scale <= 0.0 || work.width == 0 || work.height == 0 {
         return Err("Primary monitor has an invalid scale factor or empty work area".into());
@@ -24,8 +36,13 @@ pub fn placement(
     let bottom = top + i64::from(work.height);
     let margin_x = inset.min(i64::from(work.width) / 2);
     let margin_y = inset.min(i64::from(work.height) / 2);
-    let width = ((if expanded { 360.0 } else { 230.0 }) * scale).round() as i64;
-    let height = ((if expanded { 420.0 } else { 40.0 }) * scale).round() as i64;
+    let width = ((if expanded { 600.0 } else { 300.0 }) * scale).round() as i64;
+    let logical_height = if expanded {
+        (44 + count.clamp(1, 3) * 164).min(520) as f64
+    } else {
+        44.0
+    };
+    let height = (logical_height * scale).round() as i64;
     let width = width.min((right - left - 2 * margin_x).max(1));
     let height = height.min((bottom - top - 2 * margin_y).max(1));
     let centered = i64::from(monitor.x) + (i64::from(monitor.width) - width) / 2;
@@ -140,6 +157,29 @@ mod tests {
 mod geometry_tests {
     use super::*;
     #[test]
+    fn card_count_caps_height_without_losing_work_area_clamping() {
+        let work = Placement {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        for (count, height) in [(0, 208), (1, 208), (2, 372), (3, 520), (usize::MAX, 520)] {
+            let frame = placement_for_count(work, work, 1.0, true, count).unwrap();
+            assert_eq!((frame.width, frame.height), (600, height));
+        }
+        let tiny = Placement {
+            height: 100,
+            ..work
+        };
+        assert_eq!(
+            placement_for_count(work, tiny, 1.0, true, 80)
+                .unwrap()
+                .height,
+            84
+        );
+    }
+    #[test]
     fn negative_origin_and_scaled_taskbar_work_area() {
         let monitor = Placement {
             x: -2560,
@@ -157,10 +197,10 @@ mod geometry_tests {
         assert_eq!(
             frame,
             Placement {
-                x: -1550,
+                x: -1730,
                 y: -288,
-                width: 540,
-                height: 630
+                width: 900,
+                height: 312
             }
         );
         assert!(frame.x >= work.x && frame.y >= work.y);
@@ -178,10 +218,10 @@ mod geometry_tests {
         assert_eq!(
             placement(monitor, monitor, 2.0, false).unwrap(),
             Placement {
-                x: 730,
+                x: 660,
                 y: 16,
-                width: 460,
-                height: 80
+                width: 600,
+                height: 88
             }
         );
         let tiny = Placement {

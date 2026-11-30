@@ -6,6 +6,7 @@ pub mod device;
 pub mod macos;
 pub mod monitor;
 pub(crate) mod presentation;
+mod preview;
 pub mod terminal;
 // Type-check portable presenter APIs and run placement tests on the host; never launch it here.
 #[cfg(any(target_os = "windows", test))]
@@ -87,10 +88,14 @@ pub struct AttentionNotice {
     pub label: String,
     pub confidence: AttentionConfidence,
     pub timestamp: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AttentionSnapshot {
     pub enabled: bool,
+    #[serde(default)]
+    pub response_previews_enabled: bool,
     pub epoch: String,
     pub revision: u64,
     pub notices: Vec<AttentionNotice>,
@@ -125,6 +130,7 @@ struct SourceState {
 }
 struct State {
     enabled: bool,
+    response_previews_enabled: bool,
     epoch: String,
     revision: u64,
     sources: HashMap<AttentionSource, SourceState>,
@@ -137,6 +143,7 @@ impl Default for AttentionManager {
         Self {
             state: Mutex::new(State {
                 enabled: false,
+                response_previews_enabled: false,
                 epoch: Uuid::new_v4().to_string(),
                 revision: 0,
                 sources: HashMap::new(),
@@ -185,8 +192,37 @@ impl AttentionManager {
         }
         state.snapshot()
     }
-    pub fn publish(&self, p: AttentionPublication) -> Result<AttentionSnapshot, AttentionError> {
+    pub fn set_response_previews_enabled(&self, enabled: bool) -> AttentionSnapshot {
         let mut state = self.state.lock();
+        if state.response_previews_enabled != enabled {
+            state.response_previews_enabled = enabled;
+            for source in state.sources.values_mut() {
+                for notice in [&mut source.input, &mut source.outcome]
+                    .into_iter()
+                    .flatten()
+                {
+                    notice.preview = None;
+                }
+            }
+            state.revision += 1;
+        }
+        state.snapshot()
+    }
+    pub fn publish(&self, p: AttentionPublication) -> Result<AttentionSnapshot, AttentionError> {
+        self.publish_with_preview(p, None)
+    }
+    pub fn publish_with_preview(
+        &self,
+        p: AttentionPublication,
+        response: Option<&str>,
+    ) -> Result<AttentionSnapshot, AttentionError> {
+        let mut state = self.state.lock();
+        let response_preview =
+            if state.response_previews_enabled && p.signal == AttentionSignal::Finished {
+                response.and_then(preview::excerpt)
+            } else {
+                None
+            };
         if !state.enabled {
             return Err(AttentionError::Disabled);
         }
@@ -291,6 +327,9 @@ impl AttentionManager {
                             AttentionKind::Finished
                         },
                     ));
+                    if let Some(notice) = s.outcome.as_mut() {
+                        notice.preview = response_preview;
+                    }
                     s.settled = true;
                 }
                 AttentionSignal::Cancelled => {
@@ -393,6 +432,7 @@ impl State {
         });
         AttentionSnapshot {
             enabled: self.enabled,
+            response_previews_enabled: self.response_previews_enabled,
             epoch: self.epoch.clone(),
             revision: self.revision,
             notices,
@@ -454,6 +494,7 @@ fn notice(p: &AttentionPublication, kind: AttentionKind) -> AttentionNotice {
         } else {
             AttentionConfidence::Explicit
         },
+        preview: None,
         timestamp: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
