@@ -147,6 +147,26 @@ fn worker(script: &str) -> WorkerSupervisor {
         });
     WorkerSupervisor::trusted_script(python, script.into()).unwrap()
 }
+fn media_tempdir() -> tempfile::TempDir {
+    // Linux /tmp is world-writable, so it cannot anchor a trusted workspace.
+    // Match media_stock_policy_tests: keep fixtures under the owned checkout.
+    tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap()
+}
+
+#[test]
+fn media_fixture_rejects_writable_ancestors_even_with_private_leaf() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = media_tempdir();
+    let parent = temp.path().join("writable");
+    std::fs::create_dir(&parent).unwrap();
+    let leaf = tempfile::tempdir_in(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let error = workspace(&leaf.path().join("media"), &"e".repeat(64)).unwrap_err();
+    assert!(error.to_string().contains("Insecure trusted tool"));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(workspace(&leaf.path().join("media"), &"e".repeat(64)).is_ok());
+}
+
 const HANDSHAKE: &str = r#"
 import json,sys
 r=json.loads(sys.stdin.readline())
@@ -160,7 +180,7 @@ assert not sys.stdin.read()
 "#;
 #[tokio::test]
 async fn each_stage_requires_fresh_parent_authorization_and_retry_starts_cleanly() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = media_tempdir();
     let directory = workspace(&temp.path().join("media"), &"a".repeat(64)).unwrap();
     let calls = AtomicUsize::new(0);
     let authorize = || {
@@ -206,7 +226,7 @@ async fn each_stage_requires_fresh_parent_authorization_and_retry_starts_cleanly
 #[tokio::test]
 async fn actual_python_media_bridge_authorizes_all_six_mocked_tool_boundaries() {
     use sha2::{Digest, Sha256};
-    let temp = tempfile::tempdir().unwrap();
+    let temp = media_tempdir();
     let directory = workspace(&temp.path().join("media"), &"d".repeat(64)).unwrap();
     let mut config = config();
     for name in ["say", "afconvert", "ffmpeg", "font"] {
@@ -302,7 +322,7 @@ worker.main()
 }
 #[tokio::test]
 async fn wrong_identity_or_sequence_never_reaches_authorization_callback() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = media_tempdir();
     let directory = workspace(&temp.path().join("media"), &"b".repeat(64)).unwrap();
     for script in [
         HANDSHAKE.replace("sequence=n", "sequence=n+1"),
@@ -334,7 +354,7 @@ async fn wrong_identity_or_sequence_never_reaches_authorization_callback() {
 }
 #[tokio::test]
 async fn cancellation_while_waiting_for_stage_kills_owned_worker_and_allows_retry() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = media_tempdir();
     let directory = workspace(&temp.path().join("media"), &"c".repeat(64)).unwrap();
     let calls = AtomicUsize::new(0);
     let cancel = ProbeCancellation::new();

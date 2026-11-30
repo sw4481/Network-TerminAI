@@ -366,6 +366,17 @@ class SyntheticTelemetryBackend {
         return createDefaultAppearanceSettings();
       case "editor_mode_get":
         return "monaco";
+      // Fresh synthetic profile: attention has no sources, notices, or previews.
+      case "attention_forget_tab":
+        return true;
+      case "attention_get_state":
+        return {
+          enabled: false,
+          epoch: "fixture-attention",
+          revision: 0,
+          notices: [],
+          response_previews_enabled: false,
+        };
       case "restore_last_session":
         return new Promise<null>((resolve) => {
           this.restoreResolve = resolve;

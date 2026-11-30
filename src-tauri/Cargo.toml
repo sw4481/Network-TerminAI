@@ -38,7 +38,10 @@ name = "TerminAI"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# Codegen 2.7 emits a Windows icon helper absent from the 2.11.6 core.
+# Pin both: tauri-build and tauri-macros otherwise allow newer codegen.
+tauri-build = { version = "=2.6.3", features = [] }
+tauri-codegen = { version = "=2.6.3", default-features = false }
 
 [dependencies]
 # GHSA-w28w-mhc8-qvjv: channel fetch must be scoped to the originating webview.

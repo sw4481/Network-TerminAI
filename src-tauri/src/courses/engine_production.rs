@@ -596,6 +596,7 @@ impl CourseEngine<'_> {
             "saved provider changed after approval"
         );
         // Video-off does not inspect configuration, create media files or launch tools.
+        #[cfg(unix)]
         let media_config = if syllabus.lessons.iter().any(|l| l.video.selected) {
             // Preserve the direct engine's needs-review/missing-output API when unavailable.
             // Native start/resume preflights reject unavailable selected media before inference.
@@ -806,7 +807,9 @@ impl CourseEngine<'_> {
                     ],
                 )?;
             }
-            let mut view = self.lesson_get(id, expected_revision, &plan.id)?;
+            let view = self.lesson_get(id, expected_revision, &plan.id)?;
+            #[cfg(unix)]
+            let mut view = view;
             ensure!(
                 view.validation.state == ValidationState::Passed,
                 "lesson needs review"
