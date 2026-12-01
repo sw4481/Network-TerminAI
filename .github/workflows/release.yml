@@ -367,6 +367,12 @@ jobs:
             tauri_args: --bundles deb -- --locked
 
     runs-on: ${{ matrix.runner }}
+    env:
+      # Bound the large test graph as in CI, without weakening any checks.
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -477,6 +483,14 @@ jobs:
           mkdir -p sidecar/dist/python src-tauri/resources/models
           touch src-tauri/resources/models/ggml-base.en.bin
 
+      - name: Report Linux resources before Rust checks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h .
+          df -i .
+          free -h
+
       - name: Run Rust checks from Cargo.lock
         working-directory: src-tauri
         env:
@@ -484,6 +498,15 @@ jobs:
         run: |
           cargo test --locked --no-run
           cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Report Linux resources after Rust checks, including failure
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h .
+          df -i .
+          free -h
+          if [[ -d src-tauri/target/debug ]]; then du -sh src-tauri/target/debug; fi
 
       - name: Reclaim completed Linux Rust check outputs before packaging
         if: runner.os == 'Linux'

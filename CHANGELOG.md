@@ -5,6 +5,35 @@ All notable changes to TerminAI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.25] - 2026-12-01
+
+### Added
+
+- Add source-grounded course creation, syllabus approval, durable generation progress, a course reader, source review, and offline exports, with optional media generation.
+- Add a desktop attention companion for macOS and Windows with rich cards, exact-source navigation, and opt-in bounded response previews for AI Chat and supported coding CLI completion hooks.
+- Add a configurable Kanban run timeout in Settings → General, defaulting to 30 minutes.
+
+### Fixed
+
+- Align the frontend Tauri API with the patched Rust SDK and reject incompatible locked versions during release preflight, before native packaging.
+- Bound native release-check parallelism, incremental output, and debug symbols; report Linux disk, inode, and memory availability around Rust checks without bypassing failures.
+- Isolate Kanban execution in task-owned sidecars, enforce cancellation and run deadlines, and stop automatically replaying interrupted actions that may already have completed.
+- Preserve provisional Kanban reports through review failures, review complete bounded answers, and require a passing review plus clean final completion before marking work Done.
+- Report confirmed sidecar exit and sandbox-recycle causes instead of masking every failure as closed stdout.
+- Correct platform-specific test compilation and fragmented HTTP test fixtures without weakening production guards.
+
+### Security
+
+- Retain Tauri 2.11.6 for originating-webview channel isolation and the companion's restricted presentation-command boundary.
+- Keep response previews off by default, omit known sensitive patterns, and clear retained excerpts on opt-out even when saving the preference fails.
+
+### Known limitations
+
+- Native Windows WebView2, DPI, and Narrator acceptance for the redesigned companion is still pending; browser rendering and native compile/test checks have passed.
+- Course generation and optional media require additional setup; see `docs/COURSES_DEPENDENCIES.md`.
+- macOS builds remain ad-hoc signed and unnotarized.
+- Version 1.1.24 was not published because native packaging failed; this release includes its changes.
+
 ## [1.1.24] - 2026-11-30
 
 ### Added

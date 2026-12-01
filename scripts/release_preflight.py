@@ -136,6 +136,26 @@ def manifest_versions() -> dict[str, str]:
     return versions
 
 
+def check_sdk_alignment() -> None:
+    core = [item for item in read_toml(ROOT / "src-tauri/Cargo.lock").get("package", []) if item.get("name") == "tauri"]
+    try:
+        bun_lock = (ROOT / "bun.lock").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PreflightError("cannot read bun.lock for Tauri SDK alignment") from exc
+    # Bun's generated JSONC package entry records the resolved root API version.
+    api = re.findall(r'(?m)^\s*"@tauri-apps/api"\s*:\s*\[\s*"@tauri-apps/api@([^"]+)"', bun_lock)
+    if len(core) != 1 or len(api) != 1:
+        raise PreflightError("Tauri SDK versions are missing or ambiguous in the lockfiles")
+    core_version = validate_semver(str(core[0].get("version", "")))
+    api_version = validate_semver(api[0])
+    core_parts = tuple(int(value) for value in SEMVER_RE.fullmatch(core_version).groups()[:3])
+    api_parts = tuple(int(value) for value in SEMVER_RE.fullmatch(api_version).groups()[:3])
+    if core_parts[0] != 2 or core_parts < (2, 11, 6) or SEMVER_RE.fullmatch(core_version).group(4):
+        raise PreflightError("Tauri SDK core must retain the patched 2.11.6 or newer 2.x security floor")
+    if core_parts[:2] != api_parts[:2]:
+        raise PreflightError(f"Tauri SDK mismatch: Rust core {core_version}, frontend API {api_version}; major/minor versions must match")
+
+
 def run_git(*args: str) -> str:
     try:
         return subprocess.check_output(
@@ -154,6 +174,7 @@ def check_release(
     check_changelog: bool,
 ) -> str:
     versions = manifest_versions()
+    check_sdk_alignment()
     unique_versions = set(versions.values())
     if len(unique_versions) != 1:
         detail = ", ".join(f"{name}={value}" for name, value in versions.items())
