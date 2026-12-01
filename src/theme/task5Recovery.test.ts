@@ -7,6 +7,8 @@ const source = (file: string) => readFileSync(join(root, file), "utf8");
 
 function sourceFiles(directory = join(root, "src")): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    // Parallel structural-color tests create and remove these synthetic fixtures.
+    if (entry.name.startsWith(".color-guard-")) return [];
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return sourceFiles(path);
     return /\.(?:css|tsx)$/.test(entry.name) ? [path] : [];

@@ -363,6 +363,8 @@ it("keeps cached previous-source tables without interpreting current histories u
     />,
   );
   await screen.findByText("4");
+  // The table can paint before its initial history effect runs.
+  await waitFor(() => expect(telemetryWorkspaces.series).toHaveBeenCalledTimes(1));
   vi.mocked(telemetryWorkspaces.series).mockClear();
   catalog.effective = { ...catalog.effective, revision: "changed" };
   view.rerender(
