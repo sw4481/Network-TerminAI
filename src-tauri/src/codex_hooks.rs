@@ -315,7 +315,7 @@ fn install_companion(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn install_companion_at(
     port: u16,
     token: &str,
