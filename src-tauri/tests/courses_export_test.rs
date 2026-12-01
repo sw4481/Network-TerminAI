@@ -4,8 +4,10 @@ use ccie_terminal_lib::courses::{artifacts, engine, store};
 #[path = "../src/courses/export.rs"]
 pub mod export;
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 
+#[cfg(unix)]
 fn bundle() -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([
         ("index.html".into(), b"safe offline course".to_vec()),

@@ -149,7 +149,7 @@ jobs:
 
       - name: Cargo clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked --keep-going -- -D warnings
 
       - name: Cargo test
         if: runner.os == 'Linux'
