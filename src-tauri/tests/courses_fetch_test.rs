@@ -31,6 +31,9 @@ fn scripted_peer(
                 }
                 std::thread::sleep(Duration::from_millis(2));
             };
+            // Accepted sockets can inherit nonblocking mode on macOS. A partial
+            // request must not be mistaken for EOF before its headers arrive.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
@@ -126,6 +129,37 @@ async fn crawl_scoped_fetch_applies_lowered_limits_and_blocks_redirect_targets()
     let requests = thread.join().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /docs/a "));
+}
+
+#[test]
+fn fixture_waits_for_complete_fragmented_request_headers() {
+    let (address, server) =
+        peer(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    client.write_all(b"GET /fragmented").unwrap();
+    let mut byte = [0];
+    let premature = client.read(&mut byte);
+    assert!(
+        matches!(premature, Err(ref error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "fixture must wait for full request headers before responding"
+    );
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    client
+        .write_all(b" HTTP/1.1\r\nHost: fixture\r\n\r\n")
+        .unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    drop(client);
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(
+        server.join().unwrap().concat(),
+        "GET /fragmented HTTP/1.1\r\nHost: fixture\r\n\r\n"
+    );
 }
 
 #[tokio::test]

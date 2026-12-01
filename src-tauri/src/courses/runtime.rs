@@ -15,6 +15,7 @@ use std::{
 pub struct CourseRuntime {
     pub store: CourseStore,
     pub assets: ArtifactStore,
+    #[cfg(unix)]
     pub(crate) media_root: PathBuf,
     pub(crate) active_job: tokio::sync::Mutex<()>,
     pub(crate) controls: Mutex<std::collections::HashMap<String, super::worker::ProbeCancellation>>,
@@ -38,9 +39,12 @@ impl CourseRuntime {
         let mut assets_path = canonical_db.clone().into_os_string();
         assets_path.push(".courses-assets");
         let assets_path = PathBuf::from(assets_path);
-        let mut media_path = canonical_db.clone().into_os_string();
-        media_path.push(".courses-media");
-        let media_root = PathBuf::from(media_path);
+        #[cfg(unix)]
+        let media_root = {
+            let mut media_path = canonical_db.clone().into_os_string();
+            media_path.push(".courses-media");
+            PathBuf::from(media_path)
+        };
         let mut lock_path = canonical_db.into_os_string();
         lock_path.push(".courses.lock");
         let lock = OpenOptions::new()
@@ -82,6 +86,7 @@ impl CourseRuntime {
         Ok(Self {
             store,
             assets,
+            #[cfg(unix)]
             media_root,
             active_job: tokio::sync::Mutex::new(()),
             controls: Mutex::new(std::collections::HashMap::new()),

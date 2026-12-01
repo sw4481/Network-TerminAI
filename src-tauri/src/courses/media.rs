@@ -240,6 +240,7 @@ fn open_regular(path: &std::path::Path) -> Result<std::fs::File> {
     ensure!(file.metadata()?.is_file(), "Media requires a regular file");
     Ok(file)
 }
+#[cfg(unix)]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rendered {
@@ -252,6 +253,7 @@ pub(crate) struct Rendered {
     pub captions: super::engine::ArtifactRef,
     pub transcript: super::engine::ArtifactRef,
 }
+#[cfg(unix)]
 #[derive(serde::Serialize)]
 pub(crate) struct Scene {
     pub title: String,
@@ -259,6 +261,7 @@ pub(crate) struct Scene {
     pub narration: String,
 }
 /// Deterministic inert text only: no extra inference, executable diagrams or model filters.
+#[cfg(unix)]
 pub(crate) fn lesson_scenes(lesson: &super::engine::Lesson) -> Result<Vec<Scene>> {
     let mut text = lesson.explanation_markdown.clone();
     for example in &lesson.worked_examples {
@@ -316,6 +319,7 @@ pub(crate) fn lesson_scenes(lesson: &super::engine::Lesson) -> Result<Vec<Scene>
     Ok(scenes)
 }
 
+#[cfg(unix)]
 pub(crate) fn authorize_task(
     store: &super::store::CourseStore,
     task: &super::store::Task,

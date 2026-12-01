@@ -254,7 +254,9 @@ struct MediaAuthorization {
     sequence: u32,
 }
 struct MediaExchange<'a> {
+    #[cfg(unix)]
     directory: &'a std::fs::File,
+    #[cfg(unix)]
     config: &'a str,
     cancel: &'a ProbeCancellation,
     authorize: &'a (dyn Fn() -> anyhow::Result<()> + Sync),
@@ -1229,7 +1231,9 @@ impl WorkerSupervisor {
 }
 // These are authority-bearing handles, unlike the request's metadata paths.
 struct ExtractionFiles {
+    #[cfg(unix)]
     input: std::fs::File,
+    #[cfg(unix)]
     output: std::fs::File,
 }
 impl ExtractionFiles {
