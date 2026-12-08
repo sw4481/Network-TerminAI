@@ -1004,6 +1004,10 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         from ccie_sidecar.secure_endpoint import test_connection as _se_test
         return {"id": req_id, "type": "done", "result": _se_test(conf)}
 
+    elif method == "cisco_sse.test_connection":
+        from ccie_sidecar.cisco_sse import test_connection as _sse_test
+        return {"id": req_id, "type": "done", "result": _sse_test(params.get("config") or {})}
+
     elif method == "cisco_xdr.test_connection":
         # Settings → Cisco XDR "Test connection" button. Tests the passed-in
         # config by minting an OAuth2 client_credentials token. Never saves.

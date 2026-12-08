@@ -15,6 +15,7 @@ export const SETTINGS_TABS = [
   { id: "aci", label: "ACI", category: "Cisco" },
   { id: "catalyst_center", label: "Catalyst Center", category: "Cisco" },
   { id: "cisco_xdr", label: "Cisco XDR", category: "Cisco" },
+  { id: "cisco_sse", label: "Cisco SSE", category: "Cisco" },
   { id: "cml", label: "CML", category: "Cisco" },
   { id: "fmc", label: "FMC", category: "Cisco" },
   { id: "ise", label: "ISE", category: "Cisco" },

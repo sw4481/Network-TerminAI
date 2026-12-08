@@ -141,10 +141,23 @@ def create_execute_python_code_tool(
         "- blender: control a local Blender scene via the BlenderMCP addon. "
         "Use blender.status(), scene_info(), object_info(name), screenshot(), "
         "execute_code(code), or blender.help().",
-        "- computer: configured LXC agent computers. Use computer.list(), "
-        "computer.health(name), computer.read_file(name, path). Remote exec/write "
-        "require confirm=True after user approval.",
     ]
+    if cli_package != "cisco_sse":
+        preloaded_lines.append(
+            "- computer: configured LXC agent computers. Use computer.list(), "
+            "computer.health(name), computer.read_file(name, path). Remote exec/write "
+            "require confirm=True after user approval."
+        )
+    if cli_package == "cisco_sse":
+        preloaded_lines.append(
+            "- cisco_sse_api_call(method, path, body=None, query_params=None): "
+            "your authenticated Cisco SSE (Secure Access) helper. Search the "
+            "cisco_sse catalog first, then call its exact method/path. Parse the "
+            "JSON string envelope: status_code, data, error, blast_radius. "
+            "Inspect returned data and documented pagination before iterating. "
+            "Do not use requests, fetch tokens or read credentials/configuration; "
+            "no other vendor helpers are bound to this SSE-only agent."
+        )
 
     if cli_package == "meraki":
         preloaded_lines.append(

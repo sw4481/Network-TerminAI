@@ -192,6 +192,14 @@ VENDOR_SPECS: List[dict] = [
         "configured": lambda: _cfg("ccie_sidecar.secure_endpoint_config", "get_secure_endpoint_config"),
     },
     {
+        "id": "cisco_sse",
+        "display": "Cisco SSE (Secure Access)",
+        "when": "Cisco Secure Access cloud security: ZTNA private resources, resource "
+                "connectors, network tunnel groups, access policies, activity reports "
+                "and threat investigation in Cisco SSE.",
+        "configured": lambda: _cfg("ccie_sidecar.cisco_sse_config", "get_cisco_sse_config"),
+    },
+    {
         "id": "cisco_xdr",
         "display": "Cisco XDR (Extended Detection & Response)",
         "when": "extended detection & response: enriching observables/IOCs "
@@ -333,6 +341,7 @@ VENDOR_KEYWORDS: dict[str, List[str]] = {
             "authenticated devices", "auth session", "auth sessions"],
     "secure_endpoint": ["secure endpoint", "amp for endpoints", "amp4e",
                          "isolate", "quarantine"],
+    "cisco_sse": ["cisco sse", "cisco secure access", "secure access"],
     "cisco_xdr": ["xdr", "observable", "observables", "ioc", "iocs", "sighting",
                   "sightings"],
     "stealthwatch": ["stealthwatch", "secure network analytics", "sna"],

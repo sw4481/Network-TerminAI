@@ -523,18 +523,19 @@ def _build_sandbox_globals(
     # Proxmox VE code-API — available to every sandbox agent (zero-config). Reads
     # connection details from the app config DB. Registers `proxmox` as a global
     # and importable module, mirroring drawio.
-    try:
-        from ccie_sidecar.proxmox_api.helper import install_proxmox
-        install_proxmox(globals_dict, emit=emit)
-    except ImportError:
-        pass
+    if cli_package != "cisco_sse":
+        try:
+            from ccie_sidecar.proxmox_api.helper import install_proxmox
+            install_proxmox(globals_dict, emit=emit)
+        except ImportError:
+            pass
 
-    # Agent computer code-API — controls configured LXC daemons.
-    try:
-        from ccie_sidecar.agent_computer_helper import install_computer
-        install_computer(globals_dict, emit=emit)
-    except ImportError:
-        pass
+        # Agent computers use Proxmox; keep both out of the SSE-only agent.
+        try:
+            from ccie_sidecar.agent_computer_helper import install_computer
+            install_computer(globals_dict, emit=emit)
+        except ImportError:
+            pass
 
     # BlenderMCP addon socket helper — available to every sandbox agent. Registers
     # `blender` as a global and importable module, mirroring drawio/proxmox.
@@ -702,6 +703,10 @@ def _build_sandbox_globals(
             install_secure_endpoint(globals_dict, emit=emit)
         except Exception:
             pass
+
+    if cli_package == "cisco_sse":
+        from ccie_sidecar.cisco_sse import install_cisco_sse
+        install_cisco_sse(globals_dict, emit=emit)
 
     # Cisco Workflows exposes only a read helper in Python; changes require the
     # separate HITL-gated cisco_workflows_apply StructuredTool.
@@ -906,7 +911,11 @@ def _build_sandbox_globals(
     if catalogs:
         from ccie_sidecar.agents.catalog_grounding import install_catalog_grounding
 
-        install_catalog_grounding(globals_dict, catalogs)
+        install_catalog_grounding(
+            globals_dict,
+            catalogs,
+            active_catalog_ids=["cisco_sse"] if cli_package == "cisco_sse" else None,
+        )
 
     return globals_dict
 

@@ -120,5 +120,96 @@
     "security_modes": [["http:bearer", "header:authorization", "oauth2:clientCredentials"]],
     "oauth_token_urls": ["https://visibility.amp.cisco.com/iroh/oauth2/token", "https://visibility.eu.amp.cisco.com/iroh/oauth2/token", "https://visibility.apjc.amp.cisco.com/iroh/oauth2/token"],
     "body_content_types": ["application/json"], "warnings": []
+  },
+  "cisco_sse": {
+    "verified_at": "2026-12-08",
+    "roots": [
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_alerting_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_key_admin_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_multi_tenants_api_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_s_3_bucket_key_rotation_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_third_party_integrations_api_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_threat_intelligence_feeds_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_vpn_user_connections_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_zero_trust_user_devices_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_acces_internal_networks_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_dns_forwarders_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_identities_registration_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_internal_domains_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_network_devices_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_network_tunnel_groups_and_regions_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_networks_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_resource_connector_groups_and_resource_connectors_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_roaming_computers_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_sites_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_virtual_appliances_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_web_gateway_device_settings_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/investigate/cisco_secure_access_investigate_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_application_categories_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_application_lists_api_1_0_2.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_content_categories_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_destination_lists_api_2_0_4.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_do_not_decrypt_lists_api_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_ips_profiles_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_network_and_service_objects_api_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_policy_rules_and_rule_settings_ap_is_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_private_resources_and_resource_groups_api_1_0_1.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_security_feeds_api_1_0_2.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_security_profiles_api_1_0_2.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_tenant_controls_profiles_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/data_loss_prevention_policy_rules_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_api_usage_api_2_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_app_discovery_api_2_0_2.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_data_loss_prevention_dlp_rule_events_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_metering_api_1_0_0.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_reporting_api_2_0_3.yaml",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_ueba_api_2_0_0.json",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_ueba_api_2_0_0.json",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/admin.json",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/investigate/investigate.json",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/policies.json",
+      "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/reports.json"
+    ],
+    "allowed_origins": [
+      "https://pubhub.devnetcloud.com"
+    ],
+    "path_prefixes": [
+      "/admin/v2/",
+      "/deployments/v2/",
+      "/investigate/v2/",
+      "/policies/v2/",
+      "/reports/v2/"
+    ],
+    "methods": [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "security_modes": [
+      [
+        "http:bearer",
+        "header:authorization",
+        "oauth2:clientCredentials"
+      ]
+    ],
+    "oauth_token_urls": [
+      "https://api.sse.cisco.com/auth/v2/token",
+      "https://api.au.sse.cisco.com/auth/v2/token"
+    ],
+    "body_content_types": [
+      "application/json"
+    ],
+    "warnings": [
+      "Partial Commercial Global resource coverage only; Australia LDR operation parity is not asserted. Government and China definitions excluded.",
+      "Internal /auth/v2/token excluded from executable catalog; token acquisition belongs to the client.",
+      "Investigate /topmillion excluded: unbounded million-record response without a safe collection ceiling; refresh must preserve exclusion.",
+      "Networks definition declares Umbrella token URL, not SSE: its five operations are excluded pending authoritative correction.",
+      "Unsupported fixed custom headers, malformed or unresolved inputs, deprecated operations and non-JSON bodies are skipped by the existing normalizer; per-source counts record actual gaps.",
+      "Per-subfamily definitions take precedence over duplicate operations in family aggregates; both are official publisher sources, not live-tenant verification.",
+      "DLP Reports YAML documents /reports.{region}/v2 (us/eu); aggregate Reports JSON documents /reports/v2/dlp. Only the latter fits current helper routing and is cataloged; publisher discrepancy not resolved.",
+      "Nine Reporting operations with custom header inputs and two multipart object uploads are omitted by the existing caller-compatible normalizer."
+    ]
   }
 }

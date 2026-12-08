@@ -4,6 +4,7 @@ pub mod appearance;
 pub mod attention;
 pub mod browser;
 pub(crate) mod chat_cancellation;
+pub mod cisco_sse;
 pub mod copilot_canvas;
 pub mod courses;
 pub mod dap;

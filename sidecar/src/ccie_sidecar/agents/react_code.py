@@ -181,6 +181,17 @@ def _build_client_section(
             "  Check status_code < 400 / error is None before trusting data. If error\n"
             "  says 'not configured', tell the user to set Settings → Secure Endpoint."
         )
+    if cli_package == "cisco_sse":
+        return (
+            "- cisco_sse_api_call(method, path, body=None, query_params=None):\n"
+            "  pre-bound authenticated Cisco SSE (Secure Access) helper. Use ONLY\n"
+            "  the cisco_sse catalog; discover the exact method/path first.\n"
+            "  Returns a JSON string: json.loads it to inspect status_code, data,\n"
+            "  error and blast_radius. Inspect actual response shape and operation\n"
+            "  pagination rather than assuming common envelopes or page parameters.\n"
+            "  Do not use requests, fetch tokens or inspect credentials/config.\n"
+            "  No other vendor helpers are bound to this SSE-only agent."
+        )
     if cli_package == "cisco_xdr":
         from ccie_sidecar.cisco_xdr import XDR_CAPABILITIES_DOC
         return (

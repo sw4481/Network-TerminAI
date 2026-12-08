@@ -24,7 +24,7 @@ const CISCO_API_PAGES = [
   ["catalyst_center", "catalyst-center", "Catalyst Center"], ["splunk", "splunk", "Splunk"],
   ["aci", "aci", "ACI"], ["fmc", "fmc", "FMC"], ["thousandeyes", "thousandeyes", "ThousandEyes"],
   ["meraki", "meraki", "Meraki"], ["secure_endpoint", "secure-endpoint", "Secure Endpoint"],
-  ["cisco_xdr", "cisco-xdr", "Cisco XDR"],
+  ["cisco_xdr", "cisco-xdr", "Cisco XDR"], ["cisco_sse", "cisco-sse", "Cisco SSE"],
 ] as const;
 import VendorKeywordsSettingsTab from '../components/settings/VendorKeywordsSettingsTab';
 import GitCiSettingsTab from '../components/settings/GitCiSettingsTab';
@@ -39,6 +39,7 @@ import ThousandEyesSettingsTab from "../components/settings/ThousandEyesSettings
 import MerakiSettingsTab from "../components/settings/MerakiSettingsTab";
 import SecureEndpointSettingsTab from "../components/settings/SecureEndpointSettingsTab";
 import CiscoXdrSettingsTab from "../components/settings/CiscoXdrSettingsTab";
+import CiscoSseSettingsTab from "../components/settings/CiscoSseSettingsTab";
 import MistSettingsTab from "../components/settings/MistSettingsTab";
 import GrafanaSettingsTab from "../components/settings/GrafanaSettingsTab";
 import ZabbixSettingsTab from "../components/settings/ZabbixSettingsTab";
@@ -1125,6 +1126,7 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
         {activeTab === "meraki" && <MerakiSettingsTab />}
         {activeTab === "secure_endpoint" && <SecureEndpointSettingsTab />}
         {activeTab === "cisco_xdr" && <CiscoXdrSettingsTab />}
+        {activeTab === "cisco_sse" && <CiscoSseSettingsTab />}
         {activeTab === "mist" && <MistSettingsTab />}
         {activeTab === "grafana" && <GrafanaSettingsTab />}
         {activeTab === "zabbix" && <ZabbixSettingsTab />}

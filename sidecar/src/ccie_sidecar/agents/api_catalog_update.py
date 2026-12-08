@@ -50,7 +50,7 @@ class ApiCatalogUpdater:
     """One bounded background update; no vendor credentials or execution helpers."""
 
     PRODUCTS = frozenset({"stealthwatch", "ise", "cml", "catalyst-center", "splunk", "aci",
-        "fmc", "thousandeyes", "meraki", "secure-endpoint", "cisco-xdr"})
+        "fmc", "thousandeyes", "meraki", "secure-endpoint", "cisco-xdr", "cisco-sse"})
     MAX_DOCUMENTS = 256
     MAX_BYTES = 64 * 1024 * 1024
     MAX_SECONDS = 600
@@ -304,6 +304,10 @@ class ApiCatalogUpdater:
 
     def _path(self, path: str, config: dict) -> str:
         decoded = unquote(path)
+        # SSE topmillion has no safe bounded collection contract; refresh must not restore it.
+        if (decoded.rstrip("/") == "/investigate/v2/topmillion"
+                or decoded.startswith("/investigate/v2/topmillion/")):
+            raise ValueError("Unbounded SSE topmillion operation is excluded.")
         if (not path.startswith("/") or path.startswith("//") or any(c in decoded for c in "?#\\*\r\n\t")
                 or any(part in (".", "..") for part in decoded.split("/"))
                 or any(c.isspace() for c in decoded) or "://" in decoded or "%" in decoded
@@ -326,7 +330,8 @@ class ApiCatalogUpdater:
                     "required": ["name", "in", "required", "schema"],
                     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 200},
                         "in": {"enum": ["path", "query"]}, "required": {"type": "boolean"},
-                        "schema": {"type": "object"}}}},
+                        "description": {"type": "string"}, "style": {"type": "string"},
+                        "explode": {"type": "boolean"}, "schema": {"type": "object"}}}},
                 "request_body": {"type": ["object", "null"], "additionalProperties": False,
                     "required": ["content_type", "required", "schema"],
                     "properties": {"content_type": {"type": "string"}, "required": {"type": "boolean"},
@@ -346,7 +351,10 @@ class ApiCatalogUpdater:
             if (not isinstance(parameter, dict) or parameter.get("in") not in ("path", "query")
                     or not isinstance(parameter.get("name"), str) or not isinstance(parameter.get("schema"), dict)):
                 raise ValueError("Operation requires unsupported header/cookie or malformed parameters.")
-            args[parameter["name"]] = parameter["schema"]
+            schema = copy.deepcopy(parameter["schema"])
+            if parameter.get("description"):
+                schema["description"] = "\n\n".join(filter(None, (schema.get("description"), parameter["description"])))
+            args[parameter["name"]] = schema
             if parameter.get("required"):
                 required.append(parameter["name"])
         if body:
@@ -417,7 +425,9 @@ class ApiCatalogUpdater:
                     item = self._resolve({key: value for key, value in raw.items()
                         if key in {"operationId", "summary", "description", "parameters", "requestBody",
                                    "consumes", "callbacks", "servers", "security", "deprecated"}}, document)
-                    if item.get("callbacks") or item.get("servers") or raw_item.get("servers"):
+                    if (item.get("callbacks")
+                            or any(servers and servers != document.get("servers")
+                                   for servers in (item.get("servers"), raw_item.get("servers")))):
                         raise ValueError("Operation requires unsupported callback/server routing.")
                     if item.get("deprecated"):
                         raise ValueError("Deprecated operation is not an additive feature.")
@@ -455,7 +465,8 @@ class ApiCatalogUpdater:
                             converted.append({"name": parameter["name"], "in": location,
                                 "required": bool(parameter.get("required")),
                                 "schema": parameter.get("schema") or {key: value for key, value in parameter.items()
-                                    if key in ("type", "description", "enum", "items", "default")}})
+                                    if key in ("type", "description", "enum", "items", "default")},
+                                **{key: parameter[key] for key in ("description", "style", "explode") if key in parameter}})
                     if form:
                         body = {"content_type": "application/x-www-form-urlencoded", "required": bool(form_required),
                                 "schema": {"type": "object", "properties": form, "required": form_required}}
@@ -469,11 +480,13 @@ class ApiCatalogUpdater:
                         body = {"content_type": kind, "required": bool(request_body.get("required")),
                                 "schema": content[kind].get("schema", {})}
                     pointer = "/paths/" + path.replace("~", "~0").replace("/", "~1") + "/" + method
-                    records.append(self._record({"name": item.get("operationId") or f"{method}_{path}",
+                    record = self._record({"name": item.get("operationId") or f"{method}_{path}",
                         "description": (item.get("summary") or item.get("description") or f"{method.upper()} {path}")[:4000],
                         "method": method, "path": full_path, "parameters": converted, "request_body": body},
                         config, {**provenance, "source_pointer": pointer,
-                                 "documented_version": str(document.get("info", {}).get("version", ""))}))
+                                 "documented_version": str(document.get("info", {}).get("version", ""))})
+                    record["api_details"]["security"] = item.get("security", document.get("security", []))
+                    records.append(record)
                 except (ValueError, KeyError, TypeError, jsonschema.ValidationError):
                     warnings.append(f"Skipped unsupported or unresolved {method.upper()} operation.")
         return records, warnings

@@ -25,7 +25,7 @@ export const canvasSaveEvent = (workspaceId: string, event: CanvasEvent) => invo
 import type { AppearanceSettingsV1 } from "../theme/types";
 import type { CiscoPlatform } from "./ciscoLint";
 
-export type CiscoApiProduct = "stealthwatch" | "ise" | "cml" | "catalyst-center" | "splunk" | "aci" | "fmc" | "thousandeyes" | "meraki" | "secure-endpoint" | "cisco-xdr";
+export type CiscoApiProduct = "stealthwatch" | "ise" | "cml" | "catalyst-center" | "splunk" | "aci" | "fmc" | "thousandeyes" | "meraki" | "secure-endpoint" | "cisco-xdr" | "cisco-sse";
 export type ApiCatalogUpdateResult = {
   agent_id: CiscoApiProduct;
   catalog_id: string;
@@ -2383,6 +2383,28 @@ export const secureEndpointTestConnection = (config: SecureEndpointConfig) =>
   invoke<SecureEndpointTestResult>("secure_endpoint_test_connection", {
     config,
   });
+
+export type CiscoSseConfig = {
+  apiKey: string;
+  apiSecret: string;
+  deployment: 'global' | 'australia';
+  childOrgId: string;
+};
+
+export type CiscoSseTestResult = {
+  ok: boolean;
+  message: string;
+  authenticated?: boolean;
+};
+
+export const ciscoSseGetConfig = () =>
+  invoke<CiscoSseConfig | null>("cisco_sse_get_config");
+
+export const ciscoSseSaveConfig = (config: CiscoSseConfig) =>
+  invoke<void>("cisco_sse_save_config", { config });
+
+export const ciscoSseTestConnection = (config: CiscoSseConfig) =>
+  invoke<CiscoSseTestResult>("cisco_sse_test_connection", { config });
 
 export type CiscoXdrConfig = {
   region: string;

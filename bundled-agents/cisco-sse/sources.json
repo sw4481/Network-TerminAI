@@ -1,0 +1,748 @@
+{
+  "overview": "https://developer.cisco.com/docs/cloud-security/secure-access-api-reference-overview/",
+  "verified_at": "2026-12-08",
+  "deployment": "Commercial Global",
+  "family_counts": {
+    "admin": 46,
+    "deployments": 61,
+    "investigate": 27,
+    "policies": 133,
+    "reports": 90
+  },
+  "operation_count": 357,
+  "sources": [
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_alerting_api_1_0_0.yaml",
+      "source_sha256": "3c75208295f34cc66502d5c7c3df58a60594a65264e9141f51def11c623af2fb",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Alerting API",
+      "excluded_operations": [],
+      "published_operations": 10,
+      "normalized_operations": 10,
+      "included_operations": 10,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_key_admin_api_2_0_0.yaml",
+      "source_sha256": "083b238b54f91a95a4966a7cec1b0b1191579393e5fb0644bd9acee658dc2ff5",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Key Admin API",
+      "excluded_operations": [],
+      "published_operations": 6,
+      "normalized_operations": 6,
+      "included_operations": 6,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_multi_tenants_api_1_0_1.yaml",
+      "source_sha256": "259243b766551e2a9a7c24197af1aba2159309d732c9d111f47381996de35c05",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Multi-Tenants API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_s_3_bucket_key_rotation_api_1_0_0.yaml",
+      "source_sha256": "ebb77be44927a9dcaeb65b498bf449de6c12f21c65d1a472ae9aa4decb68c83c",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access S3 Bucket Key Rotation API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_third_party_integrations_api_1_0_1.yaml",
+      "source_sha256": "1a6890b5c60ce6a1c60b5437fd7305d842cab849752e7cfd109e729fa3cec864",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Third-Party Integrations API",
+      "excluded_operations": [],
+      "published_operations": 11,
+      "normalized_operations": 11,
+      "included_operations": 11,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_threat_intelligence_feeds_api_1_0_0.yaml",
+      "source_sha256": "f60553783d3a3fb6e1e365657c6b6424db516d7b19af475897626b46b57c33e9",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Threat Intelligence Feeds API",
+      "excluded_operations": [],
+      "published_operations": 6,
+      "normalized_operations": 6,
+      "included_operations": 6,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_vpn_user_connections_api_1_0_0.yaml",
+      "source_sha256": "6689e4bbce2bb81e34fc1a30813e41f57f25f307cbcee2337ae966721c0a0a4a",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access VPN User Connections API",
+      "excluded_operations": [],
+      "published_operations": 2,
+      "normalized_operations": 2,
+      "included_operations": 2,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_zero_trust_user_devices_api_1_0_0.yaml",
+      "source_sha256": "f7ab4986e3692b34d3d9b24fb6e73e18dc9633a931dfed7a05f0dc8fc552e7b7",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Zero Trust User Devices API",
+      "excluded_operations": [],
+      "published_operations": 4,
+      "normalized_operations": 4,
+      "included_operations": 4,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_acces_internal_networks_api_2_0_0.yaml",
+      "source_sha256": "ed0c598852cce256151b314c3d9f83015fa1faa8383837054c7c50d01ccad376",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Acces Internal Networks API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_dns_forwarders_api_1_0_0.yaml",
+      "source_sha256": "954d3ea860ad64852eaf50092dce14b1818e12187313b5c13f0163342e61378f",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access DNS Forwarders API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_identities_registration_api_1_0_0.yaml",
+      "source_sha256": "7d739b710aead16be67bc75a512130201bd71fb710fb8c655a0fff5696d07cd5",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Identities Registration API",
+      "excluded_operations": [],
+      "published_operations": 2,
+      "normalized_operations": 2,
+      "included_operations": 2,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_internal_domains_api_2_0_0.yaml",
+      "source_sha256": "3c3b925a051147816c1dce5fba5edd4668a8585ba732335905e7365fedd38b97",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Internal Domains API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_network_devices_api_1_0_0.yaml",
+      "source_sha256": "37d4d66516e92c2789f86b417577aacc5abe84ccb26464a250202d1524881262",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Network Devices API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_network_tunnel_groups_and_regions_api_1_0_0.yaml",
+      "source_sha256": "663951c87a95e78c9ea942fcb96a477a9fe5767c0741190ab06f80b292dd8033",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Network Tunnel Groups and Regions API",
+      "excluded_operations": [],
+      "published_operations": 10,
+      "normalized_operations": 10,
+      "included_operations": 10,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_networks_api_2_0_0.yaml",
+      "source_sha256": "ef58100a6ec4365e05dc7f6e8b80404dc4c98fc23a4a48a74635555119e2d340",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Networks API",
+      "excluded_operations": [
+        {
+          "method": "POST",
+          "path": "/deployments/v2/networks"
+        },
+        {
+          "method": "GET",
+          "path": "/deployments/v2/networks"
+        },
+        {
+          "method": "GET",
+          "path": "/deployments/v2/networks/{networkId}"
+        },
+        {
+          "method": "PUT",
+          "path": "/deployments/v2/networks/{networkId}"
+        },
+        {
+          "method": "DELETE",
+          "path": "/deployments/v2/networks/{networkId}"
+        }
+      ],
+      "published_operations": 5,
+      "normalized_operations": 0,
+      "included_operations": 0,
+      "duplicate_operations": 0,
+      "warnings": [
+        "Skipped unsupported or unresolved POST operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved PUT operation.",
+        "Skipped unsupported or unresolved DELETE operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_resource_connector_groups_and_resource_connectors_api_1_0_0.yaml",
+      "source_sha256": "f536551ac97f7ca21694e002752ce10ebcff7bb5e3b1c1bbe1e38338608847d8",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Resource Connector Groups and Resource Connectors API",
+      "excluded_operations": [],
+      "published_operations": 12,
+      "normalized_operations": 12,
+      "included_operations": 12,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_roaming_computers_api_2_0_0.yaml",
+      "source_sha256": "c945e1668427f2ad087f71b7430855c689b2492bae63951e41cb0c613efeabfc",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Roaming Computers API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_sites_api_2_0_0.yaml",
+      "source_sha256": "ef6c2cf9b8b7f43690ed48db2685cbf08881564c1b29e19504486c485859c357",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Sites API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_access_virtual_appliances_api_2_0_0.yaml",
+      "source_sha256": "527a63defab3afa2cc7fffde284354edc513a3f78eb66098daceebef21773ef8",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Virtual Appliances API",
+      "excluded_operations": [],
+      "published_operations": 4,
+      "normalized_operations": 4,
+      "included_operations": 4,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/deployments/cisco_secure_web_gateway_device_settings_api_2_0_0.yaml",
+      "source_sha256": "b6353fb768cc8b754fdbd7fc1573ea66de3c64e8316ce3756ad592587f6d7014",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Web Gateway Device Settings API",
+      "excluded_operations": [],
+      "published_operations": 3,
+      "normalized_operations": 3,
+      "included_operations": 3,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/investigate/cisco_secure_access_investigate_api_2_0_0.yaml",
+      "source_sha256": "e47925df743072226f8028c2338f15b9534230571e8de38ffe2040c5b086c481",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Investigate API",
+      "excluded_operations": [
+        {
+          "method": "GET",
+          "path": "/investigate/v2/topmillion"
+        }
+      ],
+      "published_operations": 28,
+      "normalized_operations": 27,
+      "included_operations": 27,
+      "duplicate_operations": 0,
+      "warnings": [
+        "Skipped unsupported or unresolved GET operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_application_categories_api_1_0_0.yaml",
+      "source_sha256": "36d723217e6ce1f60538c72f62239c9e2ab26388bdab7c98cc3ca57dcb777344",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Application Categories API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_application_lists_api_1_0_2.yaml",
+      "source_sha256": "aea35e641d029a8d850ab35875fb62e3305d3a5fd3661bc1603abc1e467a54a4",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Application Lists API",
+      "excluded_operations": [],
+      "published_operations": 6,
+      "normalized_operations": 6,
+      "included_operations": 6,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_content_categories_api_1_0_0.yaml",
+      "source_sha256": "a761b8273cff368f143b571c5743638fb9323fe8c4b55f283326653335136903",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Content Categories API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_destination_lists_api_2_0_4.yaml",
+      "source_sha256": "8c5c59cc31e1453e33588d09aa1aa201812f9ab0d1263c8e943ff72b5499bced",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Destination Lists API",
+      "excluded_operations": [],
+      "published_operations": 8,
+      "normalized_operations": 8,
+      "included_operations": 8,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_do_not_decrypt_lists_api_1_0_1.yaml",
+      "source_sha256": "33d382c1dee69b549749d31a9c15e5cd2b66d083b973c45fad5ca6865a9cbe83",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Do Not Decrypt Lists API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_ips_profiles_api_1_0_0.yaml",
+      "source_sha256": "1e0028c2f64f466a080de8e60b2b24f3928356a85005e78d0776d73fbc20e650",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access IPS Profiles API",
+      "excluded_operations": [],
+      "published_operations": 6,
+      "normalized_operations": 6,
+      "included_operations": 6,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_network_and_service_objects_api_1_0_1.yaml",
+      "source_sha256": "bda224612fa45545b6cfd52901d83f7c9cb7fe1049c45b58d34d5cac99f30c54",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Network and Service Objects API",
+      "excluded_operations": [
+        {
+          "method": "POST",
+          "path": "/policies/v2/objects/networkObjects/upload"
+        },
+        {
+          "method": "POST",
+          "path": "/policies/v2/objects/serviceObjects/upload"
+        }
+      ],
+      "published_operations": 34,
+      "normalized_operations": 32,
+      "included_operations": 32,
+      "duplicate_operations": 0,
+      "warnings": [
+        "Skipped unsupported or unresolved POST operation.",
+        "Skipped unsupported or unresolved POST operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_policy_rules_and_rule_settings_ap_is_1_0_1.yaml",
+      "source_sha256": "b8572638fe7017309184e6d4b05323051f081d41d8cb5df0d016ef9c75aa58ed",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Policy Rules and Rule Settings APIs",
+      "excluded_operations": [],
+      "published_operations": 13,
+      "normalized_operations": 13,
+      "included_operations": 13,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_private_resources_and_resource_groups_api_1_0_1.yaml",
+      "source_sha256": "2664f5476161ee43fed962da9a2e0e5b4588769d3f124d4364afb4d9e665fd4d",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Private Resources and Resource Groups API",
+      "excluded_operations": [],
+      "published_operations": 10,
+      "normalized_operations": 10,
+      "included_operations": 10,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_security_feeds_api_1_0_2.yaml",
+      "source_sha256": "c11ab5b6f7f21c0d0682269e0e281306330a549cacce89abe1bb4d81e06e3dd9",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Security Feeds API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_security_profiles_api_1_0_2.yaml",
+      "source_sha256": "47aa7ae6379ddb9aaf15a06078543c5308ea8d3da56ab1801facb7625bdb97e7",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Security Profiles API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/cisco_secure_access_tenant_controls_profiles_api_1_0_0.yaml",
+      "source_sha256": "ac2ce281fcbd32a7ef3b999d18977b57e43fd203b89d1e310f38adc959a646cc",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Tenant Controls Profiles API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/data_loss_prevention_policy_rules_api_1_0_0.yaml",
+      "source_sha256": "1aceddab90c6337e2024687da714e1c5f6ad87345622827eaaed986f48fa25e1",
+      "retrieved_at": "2026-12-08",
+      "title": "Data Loss Prevention Policy Rules API",
+      "excluded_operations": [],
+      "published_operations": 40,
+      "normalized_operations": 40,
+      "included_operations": 40,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_api_usage_api_2_0_0.yaml",
+      "source_sha256": "aea5a9ff01061ea338009627b813ee617e6e9f8da6979100117169a813d5d651",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access API Usage API",
+      "excluded_operations": [],
+      "published_operations": 4,
+      "normalized_operations": 4,
+      "included_operations": 4,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_app_discovery_api_2_0_2.yaml",
+      "source_sha256": "56d4ae5fbee4e5571558b8fe730b1adbc485975a62930171cf4eb830b15ef712",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access App Discovery API",
+      "excluded_operations": [],
+      "published_operations": 12,
+      "normalized_operations": 12,
+      "included_operations": 12,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_data_loss_prevention_dlp_rule_events_api_1_0_0.yaml",
+      "source_sha256": "93196696ab17978187ab21b46bd905b17d239efc7342cc02eeb3989bea3094ca",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Data Loss Prevention (DLP) Rule Events API",
+      "excluded_operations": [
+        {
+          "method": "GET",
+          "path": "/reports.us/v2/dlp/realTime/events"
+        },
+        {
+          "method": "GET",
+          "path": "/reports.us/v2/dlp/saasApi/events"
+        },
+        {
+          "method": "GET",
+          "path": "/reports.us/v2/dlp/aiGuardrails/events"
+        },
+        {
+          "method": "GET",
+          "path": "/reports.us/v2/dlp/{eventType}/events/{id}"
+        }
+      ],
+      "published_operations": 4,
+      "normalized_operations": 0,
+      "included_operations": 0,
+      "duplicate_operations": 0,
+      "warnings": [
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_metering_api_1_0_0.yaml",
+      "source_sha256": "e69fe56cf8eb40216cbe8da2720c227e1fff9d31ecb9a86436a90858510ebda9",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Metering API",
+      "excluded_operations": [],
+      "published_operations": 1,
+      "normalized_operations": 1,
+      "included_operations": 1,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_reporting_api_2_0_3.yaml",
+      "source_sha256": "e8c16bffb845d247532a05f5457717665012d9f68f85c00f06aa6615ff23182d",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Reporting API",
+      "excluded_operations": [
+        {
+          "method": "GET",
+          "path": "/reports/v2/activity"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/requests-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/requests-by-timerange/{type}"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/categories-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/categories-by-timerange/{type}"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/bandwidth-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/private-resources/detailed-stats-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/app-connectors/groups/detailed-stats-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/app-connectors/detailed-stats-timerange"
+        }
+      ],
+      "published_operations": 73,
+      "normalized_operations": 64,
+      "included_operations": 64,
+      "duplicate_operations": 0,
+      "warnings": [
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/cisco_secure_access_ueba_api_2_0_0.json",
+      "source_sha256": "19597d78b3132ca8edfad1c963866b97fb938d6b4a8b602744c36e9c8cf82b24",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access UEBA API",
+      "excluded_operations": [],
+      "published_operations": 2,
+      "normalized_operations": 2,
+      "included_operations": 2,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/cisco_secure_access_ueba_api_2_0_0.json",
+      "source_sha256": "09767fced35c1b302635c4b09c90dc08a7896254a046b79ac3635ffdfc24ead3",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access UEBA API",
+      "excluded_operations": [],
+      "published_operations": 5,
+      "normalized_operations": 5,
+      "included_operations": 5,
+      "duplicate_operations": 0,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/admin/admin.json",
+      "source_sha256": "0335dcaad82e03baa063d7a8d70c8122662436a41676f53497f540a9548a4653",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Admin",
+      "excluded_operations": [],
+      "published_operations": 40,
+      "normalized_operations": 40,
+      "included_operations": 3,
+      "duplicate_operations": 37,
+      "warnings": []
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/investigate/investigate.json",
+      "source_sha256": "77431ff0d77ec101d36070338bed7e004a7276925e20e36e18d1104a0b3d3948",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Investigate",
+      "excluded_operations": [
+        {
+          "method": "GET",
+          "path": "/investigate/v2/topmillion"
+        }
+      ],
+      "published_operations": 28,
+      "normalized_operations": 27,
+      "included_operations": 0,
+      "duplicate_operations": 27,
+      "warnings": [
+        "Skipped unsupported or unresolved GET operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/policies/policies.json",
+      "source_sha256": "6041f823ed58dac4c324cc19670d2b33f4f3cd77e58a8ebaf6a11ff6f609c449",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Policies",
+      "excluded_operations": [
+        {
+          "method": "POST",
+          "path": "/policies/v2/objects/networkObjects/upload"
+        },
+        {
+          "method": "POST",
+          "path": "/policies/v2/objects/serviceObjects/upload"
+        }
+      ],
+      "published_operations": 135,
+      "normalized_operations": 133,
+      "included_operations": 0,
+      "duplicate_operations": 133,
+      "warnings": [
+        "Skipped unsupported or unresolved POST operation.",
+        "Skipped unsupported or unresolved POST operation."
+      ]
+    },
+    {
+      "source_url": "https://pubhub.devnetcloud.com/media/cloud-security-apis-in-eft/docs/secure-access/reference/reports/reports.json",
+      "source_sha256": "74dff1eb194bf11d115066e330aea39d5ae7e05d523971814e2a14ca061f1608",
+      "retrieved_at": "2026-12-08",
+      "title": "Cisco Secure Access Reports",
+      "excluded_operations": [
+        {
+          "method": "GET",
+          "path": "/reports/v2/activity"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/requests-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/requests-by-timerange/{type}"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/categories-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/categories-by-timerange/{type}"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/bandwidth-by-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/private-resources/detailed-stats-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/app-connectors/groups/detailed-stats-timerange"
+        },
+        {
+          "method": "GET",
+          "path": "/reports/v2/app-connectors/detailed-stats-timerange"
+        }
+      ],
+      "published_operations": 94,
+      "normalized_operations": 85,
+      "included_operations": 4,
+      "duplicate_operations": 81,
+      "warnings": [
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation.",
+        "Skipped unsupported or unresolved GET operation."
+      ]
+    }
+  ],
+  "exclusions": [
+    "Partial Commercial Global resource coverage only; Australia LDR operation parity is not asserted. Government and China definitions excluded.",
+    "Internal /auth/v2/token excluded from executable catalog; token acquisition belongs to the client.",
+    "Investigate /topmillion excluded: unbounded million-record response without a safe collection ceiling; refresh must preserve exclusion.",
+    "Networks definition declares Umbrella token URL, not SSE: its five operations are excluded pending authoritative correction.",
+    "Unsupported fixed custom headers, malformed or unresolved inputs, deprecated operations and non-JSON bodies are skipped by the existing normalizer; per-source counts record actual gaps.",
+    "Per-subfamily definitions take precedence over duplicate operations in family aggregates; both are official publisher sources, not live-tenant verification.",
+    "DLP Reports YAML documents /reports.{region}/v2 (us/eu); aggregate Reports JSON documents /reports/v2/dlp. Only the latter fits current helper routing and is cataloged; publisher discrepancy not resolved.",
+    "Nine Reporting operations with custom header inputs and two multipart object uploads are omitted by the existing caller-compatible normalizer."
+  ],
+  "references": "All downloaded specifications use local # references; existing normalizer resolves input refs. Response schemas are not executable inputs.",
+  "coverage": "Partial: current downloadable resource specifications only; not a complete product inventory. Australia operation parity is not asserted."
+}

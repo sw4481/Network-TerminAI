@@ -22,7 +22,7 @@ pub struct ApiCatalogUpdateResult {
 fn validate_product(agent_id: &str) -> Result<(), String> {
     match agent_id {
         "stealthwatch" | "ise" | "cml" | "catalyst-center" | "splunk" | "aci" | "fmc"
-        | "thousandeyes" | "meraki" | "secure-endpoint" | "cisco-xdr" => Ok(()),
+        | "thousandeyes" | "meraki" | "secure-endpoint" | "cisco-xdr" | "cisco-sse" => Ok(()),
         _ => Err("Select one Cisco product in Settings.".into()),
     }
 }
@@ -91,6 +91,10 @@ pub async fn agent_catalog_update_status(
 ) -> Result<ApiCatalogUpdateResult, String> {
     call_updater(&state, "agent.catalog_update_status", &agent_id, job_id).await
 }
+
+#[cfg(test)]
+#[path = "cisco_sse_catalog_tests.rs"]
+mod cisco_sse_tests;
 
 #[cfg(test)]
 mod tests {
