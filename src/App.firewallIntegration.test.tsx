@@ -1,0 +1,78 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { useTabs } from './state/tabsStore';
+import App from './App';
+
+const h = vi.hoisted(() => ({ invoke: vi.fn(), getOrCreate: vi.fn(), listeners: new Map<string, (event: { payload: unknown }) => void>() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: h.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async (name, handler) => { h.listeners.set(name, handler); return () => h.listeners.delete(name); }), emit: vi.fn(async () => {}) }));
+vi.mock('./lib/terminalRegistry', () => ({ getOrCreate: h.getOrCreate, dispose: vi.fn(), ptyTabIdFor: () => null }));
+vi.mock('./hooks/useSessionSave', () => ({ useSessionSave: () => {} }));
+vi.mock('./hooks/usePaneSplit', () => ({ usePaneSplit: () => ({}) }));
+vi.mock('./features/firewallMigration/FirewallMigrationTab', () => ({ FirewallMigrationTab: ({ onOpenVaultSettings }: { onOpenVaultSettings?: () => void }) => <button onClick={onOpenVaultSettings}>Synthetic migration vault settings</button> }));
+vi.mock('./components/TabBar', () => ({ TabBar: () => null }));
+vi.mock('./components/CommandBlock', () => ({ CommandBlock: () => null }));
+vi.mock('./components/AgentPanel', () => ({ AgentPanel: () => null }));
+vi.mock('./components/canvas/CanvasWorkspace', () => ({ CanvasWorkspace: () => null }));
+vi.mock('./components/SearchBar', () => ({ SearchBar: () => null }));
+vi.mock('./windows/Settings', () => ({ Settings: () => null }));
+vi.mock('./components/CommandPalette', () => ({ CommandPalette: () => null }));
+vi.mock('./components/WorkflowRunner', () => ({ WorkflowRunner: () => null }));
+vi.mock('./components/GlobalCommandBar', () => ({ GlobalCommandBar: () => null }));
+vi.mock('./components/notebooks/NotebookLibrary', () => ({ NotebookLibrary: () => null }));
+vi.mock('./components/notebooks/NotebookPanel', () => ({ NotebookPanel: () => null }));
+vi.mock('./components/StatusFooter', () => ({ StatusFooter: () => null }));
+vi.mock('./components/UpdateNotification', () => ({ UpdateNotification: () => null }));
+vi.mock('./components/api/ApiTab', () => ({ ApiTab: () => null }));
+vi.mock('./components/netconf/NetconfTab', () => ({ NetconfTab: () => null }));
+vi.mock('./components/PaneContainer', () => ({ PaneContainer: () => <div data-testid="registry-pane" /> }));
+vi.mock('./components/Terminal', () => ({ Terminal: () => <div data-testid="legacy-terminal" /> }));
+vi.mock('./components/SavedSSHConnectionsModal', () => ({ SavedSSHConnectionsModal: () => null }));
+vi.mock('./components/SerialConsolePanel', () => ({ SerialConsolePanel: () => null }));
+vi.mock('./components/SftpPanel', () => ({ SftpPanel: () => null }));
+vi.mock('./components/RecentlyClosedModal', () => ({ RecentlyClosedModal: () => null }));
+vi.mock('./components/ChangeWindowPanel', () => ({ ChangeWindowPanel: () => null }));
+vi.mock('./components/FanoutPanel', () => ({ FanoutPanel: () => null }));
+vi.mock('./components/FanoutGroupsPanel', () => ({ FanoutGroupsPanel: () => null }));
+vi.mock('./components/BrowserUrlModal', () => ({ default: () => null }));
+vi.mock('./components/DriftSidebar', () => ({ DriftSidebar: () => null }));
+vi.mock('./components/BlastRadius/BlastRadiusHost', () => ({ BlastRadiusHost: () => null }));
+vi.mock('./components/BlastRadius/RuleEditor', () => ({ RuleEditor: () => null }));
+vi.mock('./components/BlastRadius/DecisionLogView', () => ({ DecisionLogView: () => null }));
+vi.mock('./components/IntentEditor', () => ({ IntentEditor: () => null }));
+vi.mock('./components/PcapPanel', () => ({ PcapPanel: () => null }));
+vi.mock('./components/DiagramPanel', () => ({ DiagramPanel: () => null }));
+vi.mock('./components/help/HelpModal', () => ({ HelpModal: () => null }));
+vi.mock('./components/StateDrawer', () => ({ StateDrawer: () => null }));
+vi.mock('./components/MetadataCard', () => ({ default: () => null }));
+vi.mock('./components/RichInputModal', () => ({ default: () => null }));
+vi.mock('./components/HeartbeatTab', () => ({ HeartbeatTab: () => null }));
+vi.mock('./components/KanbanTab', () => ({ KanbanTab: () => null }));
+vi.mock('./components/vault/VaultTab', () => ({ VaultTab: () => <div>Synthetic vault</div> }));
+
+beforeEach(() => {
+  vi.clearAllMocks(); h.listeners.clear();
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
+  useTabs.setState({ tabs: [], activeTabId: null, blocks: {} });
+  h.invoke.mockImplementation(async (command: string) => {
+    if (command === 'restore_last_session') return { id: 's', name: 's', created_at: 1, active_tab_id: 'migration', tabs: [{ id: 'migration', title: 'Firewall Migration', shell_cmd: '', cwd: '', created_at: 1, tab_type: 'firewall-migration', scrollback: [], ai_messages: [] }] };
+    return null;
+  });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it('restores and mounts migration controls without a PTY, focuses one tab from the native menu, and opens existing Vault UI', async () => {
+  render(<App />);
+  await screen.findByRole('button', { name: 'Synthetic migration vault settings' });
+  await waitFor(() => expect(h.listeners.has('menu:firewall_migration')).toBe(true));
+  expect(h.getOrCreate).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('registry-pane')).toBeNull();
+  expect(screen.queryByTestId('legacy-terminal')).toBeNull();
+  act(() => h.listeners.get('menu:firewall_migration')!({ payload: 'migration' }));
+  expect(useTabs.getState().tabs.filter(t => t.tab_type === 'firewall-migration')).toHaveLength(1);
+  expect(useTabs.getState().activeTabId).toBe('migration');
+  fireEvent.click(screen.getByRole('button', { name: 'Synthetic migration vault settings' }));
+  await screen.findByText('Synthetic vault');
+  expect(useTabs.getState().tabs.filter(t => t.tab_type === 'vault')).toHaveLength(1);
+  expect(h.getOrCreate).not.toHaveBeenCalled();
+});

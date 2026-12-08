@@ -482,20 +482,9 @@ pub struct AppState {
     pub dictation: Arc<crate::dictation::DictationService>,
 }
 
-/// Vault-related state bundle: keyring-backed CRUD store + idle-lock map.
-pub struct VaultState {
-    pub store: crate::vault::VaultStore,
-    pub lock: crate::vault::VaultLock,
-}
-
-impl VaultState {
-    pub fn new(keyring: Arc<dyn crate::vault::KeyringStore>, idle: std::time::Duration) -> Self {
-        Self {
-            store: crate::vault::VaultStore::new(keyring),
-            lock: crate::vault::VaultLock::new(idle),
-        }
-    }
-}
+mod vault_state;
+pub use vault_state::VaultState;
+pub(crate) mod firewall_migration;
 
 #[derive(Debug, Clone)]
 pub enum ApprovalDecision {

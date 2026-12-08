@@ -1,0 +1,100 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { IssuesReportPanel } from './IssuesReportPanel';
+import { decodeIssueAdvice, decodeIssuesReport, type IssueAdvice } from './issuesReport';
+import userEvent from '@testing-library/user-event';
+const captured = vi.hoisted(() => ({ advice: vi.fn() }));
+vi.mock('./native', async original => {
+  const actual = await original<typeof import('./native')>();
+  return { ...actual, migrationNative: { ...Object.fromEntries(Object.keys(actual.migrationNative).map(k => [k, vi.fn()])), recommendIssues: captured.advice } };
+});
+import { FirewallMigrationTab } from './FirewallMigrationTab';
+import { FEATURES, migrationNative } from './native';
+const api = vi.mocked(migrationNative);
+const reportBinding = { sourceSha256: 'a'.repeat(64), contextKey: 'b'.repeat(64), assessmentDigest: 'c'.repeat(64) };
+function rawReport() { return { binding: { ...reportBinding }, totalDiagnosticCount: 2, totalAffectedLocations: 1, findings: [{ key: 'nat:unsupported_vip_type', component: 'nat', code: 'unsupported_vip_type', title: 'Review destination translation', category: 'migration_blocker', whatFound: 'A recorded translation pattern needs review.', whyMatters: 'Translation behavior must be preserved.', nextStep: 'Choose a supported mapping and verify it.', diagnosticCount: 2, affectedCount: 1, blocksMigration: true, aiAvailable: true, examples: [{ label: 'Source entry', startLine: 10, endLine: 12 }] }] }; }
+it.each(['wrong-binding', 'wrong-total', 'bad-lines', 'duplicate', 'extra-source', 'bad-component', 'oversized-title'] as const)('rejects malformed report data: %s', scenario => {
+  const report = rawReport();
+  if (scenario === 'wrong-binding') report.binding.assessmentDigest = 'd'.repeat(64);
+  if (scenario === 'wrong-total') report.totalDiagnosticCount = 3;
+  if (scenario === 'bad-lines') report.findings[0].examples[0].startLine = 0;
+  if (scenario === 'duplicate') report.findings.push(report.findings[0]);
+  if (scenario === 'extra-source') (report as unknown as Record<string, unknown>).rawSource = 'SYNTHETIC_PRIVATE';
+  if (scenario === 'bad-component') report.findings[0].component = 'untrusted';
+  if (scenario === 'oversized-title') report.findings[0].title = 'x'.repeat(161);
+  expect(() => decodeIssuesReport(report, reportBinding)).toThrow();
+});
+it('accepts multiple evidence spans for one affected source entry', () => {
+  const report = rawReport();
+  report.findings[0].examples.push({ label: 'Source location', startLine: 20, endLine: 22 });
+  const decoded = decodeIssuesReport(report, reportBinding);
+  expect(decoded.totalAffectedLocations).toBe(1);
+  expect(decoded.findings[0].examples).toHaveLength(2);
+});
+it('rejects mismatched AI advice and treats provider text as inert text', () => {
+  const advice = { findingKey: 'nat:unsupported_vip_type', recommendation: '<img src=x onerror=alert(1)>', validation: ['Validate in a test environment.'], cautions: [] };
+  expect(decodeIssueAdvice(advice, advice.findingKey).recommendation).toBe(advice.recommendation);
+  expect(() => decodeIssueAdvice(advice, 'identity:other')).toThrow();
+  expect(() => decodeIssueAdvice({ ...advice, rawSource: 'SYNTHETIC_PRIVATE' }, advice.findingKey)).toThrow();
+});
+it('ignores advice completing after the bound report changes', async () => {
+  const report = decodeIssuesReport(rawReport(), reportBinding);
+  let resolve!: (value: IssueAdvice) => void;
+  const promise = new Promise<IssueAdvice>(done => { resolve = done; });
+  const load = vi.fn().mockReturnValue(promise);
+  const { rerender } = render(<IssuesReportPanel key="old" view={report} onGetAdvice={load} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Get AI suggestion' }));
+  rerender(<IssuesReportPanel key="new" view={{ ...report, binding: { ...reportBinding, assessmentDigest: 'd'.repeat(64) } }} onGetAdvice={load} />);
+  await act(async () => resolve({ findingKey: report.findings[0].key, recommendation: 'STALE_AI_RESPONSE', validation: ['Check'], cautions: [] }));
+  expect(screen.queryByText('STALE_AI_RESPONSE')).toBeNull();
+});
+it('opens the first available section when findings are verification gaps, not blockers', () => {
+  const raw = rawReport(); raw.findings[0].category = 'verification'; raw.findings[0].blocksMigration = false;
+  render(<IssuesReportPanel view={decodeIssuesReport(raw, reportBinding)} onGetAdvice={vi.fn()} />);
+  expect(screen.getByRole('heading', { name: 'Review destination translation' })).toBeVisible();
+  expect(screen.getByText('These are evidence or validation gaps—not confirmed configuration faults.')).toBeVisible();
+});
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+it('shows an understandable read-only issues report and real requested AI guidance, not questionnaire controls', async () => {
+  const identity = { projectId: 'project', jobId: 'analysis', attempt: 1, generation: 1 };
+  const binding = { sourceSha256: 'a'.repeat(64), contextKey: 'b'.repeat(64), assessmentDigest: 'c'.repeat(64) };
+  const finding = { key: 'nat:unsupported_vip_type', component: 'nat', code: 'unsupported_vip_type', title: 'Some destination NAT definitions need manual mapping', category: 'migration_blocker', whatFound: 'The saved assessment recorded a VIP type without a direct supported translation.', whyMatters: 'A simple one-to-one replacement may change how traffic is translated.', nextStep: 'Review the affected VIP definitions and choose an explicit target NAT design.', diagnosticCount: 5, affectedCount: 3, blocksMigration: true, aiAvailable: true, examples: [{ label: 'Source entry', startLine: 12, endLine: 14 }] };
+  const view = { assessmentView: { selected: ['nat'], approvedDependencies: [], excluded: FEATURES.filter(f => f !== 'nat'), discovered: {}, blockers: ['NAT review has source blockers.'], questions: [], dependencies: [] }, questionsView: { binding, questions: [{ id: 'q', component: 'nat', title: 'NAT mode declaration', reason: 'A source fact is missing.', kind: 'enum-choice', choices: ['central', 'policy'], requiresReimport: false, answered: false }] }, requirementsView: { binding, requirements: [] }, issuesView: { binding, totalDiagnosticCount: 5, totalAffectedLocations: 3, findings: [finding] } };
+  const project = { projectId: 'project', snapshotId: 'snapshot', sourceSha256: binding.sourceSha256, sourceByteLength: 100, envelopeId: 'vault', analyses: [{ identity, completedAt: 1_700_000_000 }] };
+  api.capabilities.mockResolvedValue({ supported: true, platform: 'macos', sourceAssessmentOnly: true, targetWritesEnabled: false, sourceRows: true });
+  api.vaults.mockResolvedValue([{ id: 'vault', name: 'Vault', unlocked: true }]);
+  api.listProjects.mockResolvedValue([project]);
+  api.status.mockResolvedValue({ identity, state: 'finished', owned: false, cancellationRequested: false, resultAvailable: true, vaultUnlocked: true });
+  api.sourceRows.mockResolvedValue({ binding, category: 'policies', offset: 0, limit: 25, total: 0, matched: 0, scope: 'not_selected', rows: [] });
+  api.review.mockResolvedValue({ kind: 'assessment', view });
+  captured.advice.mockResolvedValue({ findingKey: finding.key, recommendation: 'Identify which VIP behavior is required before choosing the Cisco NAT form.', validation: ['Test representative destination translations before deployment.'], cautions: ['This is guidance, not a validated configuration change.'] });
+  render(<FirewallMigrationTab />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Open analysis' }));
+  await user.click(await screen.findByRole('button', { name: /Load (issues and assessment details|issues report)/ }));
+  expect(await screen.findByRole('heading', { name: finding.title })).toBeVisible();
+  const report = screen.getByRole('region', { name: 'Issues report' });
+  expect(within(report).getByText(finding.whatFound)).toBeVisible();
+  expect(within(report).getByText(finding.whyMatters)).toBeVisible();
+  expect(within(report).getByText(finding.nextStep)).toBeVisible();
+  expect(screen.queryByLabelText('Migration draft workspace')).toBeNull();
+  expect(within(report).queryAllByRole('combobox')).toHaveLength(0);
+  expect(screen.queryByText('Select all supported')).toBeNull();
+  expect(screen.queryByText(/Pending question drafts/)).toBeNull();
+  expect(captured.advice).not.toHaveBeenCalled();
+  await user.click(within(report).getByRole('button', { name: 'Get AI suggestion' }));
+  expect(await within(report).findByText('Identify which VIP behavior is required before choosing the Cisco NAT form.')).toBeVisible();
+  expect(captured.advice).toHaveBeenCalledExactlyOnceWith({ identity, binding, findingKey: finding.key });
+  expect(api.start).not.toHaveBeenCalled(); expect(api.reassess).not.toHaveBeenCalled();
+  let lateResolve!: (value: IssueAdvice) => void;
+  captured.advice.mockImplementationOnce(() => new Promise<IssueAdvice>(done => { lateResolve = done; }));
+  await user.click(within(report).getByRole('button', { name: 'Refresh AI suggestion' }));
+  await user.click(screen.getByRole('button', { name: 'Past analyses' }));
+  api.vaults.mockResolvedValue([{ id: 'vault', name: 'Vault', unlocked: false }]);
+  await user.click(screen.getByRole('button', { name: 'Refresh past analyses' }));
+  await screen.findByRole('button', { name: 'Unlock vault to open' });
+  await act(async () => lateResolve({ findingKey: finding.key, recommendation: 'LATE_LOCKED_AI_RESPONSE', validation: ['Check'], cautions: [] }));
+  expect(screen.queryByText('LATE_LOCKED_AI_RESPONSE')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Issues report' })).toBeNull();
+});

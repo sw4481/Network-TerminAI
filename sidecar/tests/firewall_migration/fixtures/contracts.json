@@ -1,0 +1,98 @@
+[
+  {
+    "id": "objects-only-scope", "kind": "scope", "valid": true,
+    "document": {
+      "version": 1, "kind": "scope", "selected": ["network_objects"],
+      "excluded": ["service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"],
+      "approved_dependencies": []
+    }
+  },
+  {
+    "id": "explicit-dependency", "kind": "scope", "valid": true,
+    "document": {
+      "version": 1, "kind": "scope", "selected": ["access_policies"],
+      "excluded": ["interfaces_zones", "static_routes", "nat", "identity", "inspection"],
+      "approved_dependencies": ["network_objects", "service_objects"]
+    }
+  },
+  {
+    "id": "conversion-review-only", "kind": "conversion_review", "valid": true,
+    "document": {
+      "version": 1, "kind": "conversion_review", "approval_id": "approval-1",
+      "project_id": "project-1", "revision_id": "revision-1", "decision": "approved",
+      "decided_at": "2026-12-01T20:00:00Z", "action": "review_conversion",
+      "conversion_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "id": "target-bound-stage-approval", "kind": "execution_approval", "valid": true,
+    "document": {
+      "version": 1, "kind": "execution_approval", "approval_id": "approval-2",
+      "project_id": "project-1", "revision_id": "revision-1", "decision": "approved",
+      "decided_at": "2026-12-01T20:00:00Z", "action": "stage",
+      "manifest_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "target": {"mode": "cdfmc", "manager_id": "manager-1", "tenant_id": "tenant-1", "domain_id": "domain-1", "device_ids": ["device-1"]}
+    }
+  },
+  {
+    "id": "identity-bound-ready", "kind": "worker_message", "valid": true,
+    "document": {
+      "version": 1, "kind": "ready", "project_id": "project-1", "revision_id": "revision-1",
+      "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 0, "payload": {}
+    }
+  },
+  {
+    "id": "duplicate-scope-state", "kind": "scope", "valid": false,
+    "document": {
+      "version": 1, "kind": "scope", "selected": ["network_objects"],
+      "excluded": ["network_objects", "service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"],
+      "approved_dependencies": []
+    }
+  },
+  {
+    "id": "unknown-feature", "kind": "scope", "valid": false,
+    "document": {
+      "version": 1, "kind": "scope", "selected": ["vpn"],
+      "excluded": ["service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"],
+      "approved_dependencies": []
+    }
+  },
+  {
+    "id": "conversion-is-not-execution", "kind": "execution_approval", "valid": false,
+    "document": {
+      "version": 1, "kind": "conversion_review", "approval_id": "approval-1",
+      "project_id": "project-1", "revision_id": "revision-1", "decision": "approved",
+      "decided_at": "2026-12-01T20:00:00Z", "action": "review_conversion",
+      "conversion_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "id": "unknown-worker-version", "kind": "worker_message", "valid": false,
+    "document": {
+      "version": 2, "kind": "ready", "project_id": "project-1", "revision_id": "revision-1",
+      "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 0, "payload": {}
+    }
+  },
+  {
+    "id": "float-attempt", "kind": "worker_message", "valid": false,
+    "document": {
+      "version": 1, "kind": "ready", "project_id": "project-1", "revision_id": "revision-1",
+      "run_id": "run-1", "attempt": 1.0, "generation": 1, "sequence": 0, "payload": {}
+    }
+  },
+  {
+    "id": "boolean-sequence", "kind": "worker_message", "valid": false,
+    "document": {
+      "version": 1, "kind": "ready", "project_id": "project-1", "revision_id": "revision-1",
+      "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": false, "payload": {}
+    }
+  },
+  {
+    "id": "raw-request-not-a-message", "kind": "worker_message", "valid": false,
+    "document": {
+      "version": 1, "kind": "operation_intent", "project_id": "project-1", "revision_id": "revision-1",
+      "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 0,
+      "payload": {"endpoint": "/synthetic", "http_body": {"synthetic": true}}
+    }
+  }
+]

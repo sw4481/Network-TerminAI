@@ -1,0 +1,138 @@
+[
+  {
+    "id": "source-snapshot-unknown-completeness", "kind": "source_snapshot", "valid": true,
+    "document": {
+      "version": 1, "kind": "source_snapshot", "snapshot_id": "snapshot-1",
+      "source": {"version": 1, "format": "source_text", "artifact_id": "source-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+      "fortios_version": "7.4.4", "build": 2662, "export_kind": "full_text", "completeness": "unknown",
+      "vdom_ids": ["vdom-1"], "global_present": true,
+      "inventory": {"version": 1, "format": "source_inventory", "artifact_id": "inventory-1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "byte_length": 16}
+    }
+  },
+  {
+    "id": "global-unsupported-item-accounted", "kind": "source_item", "valid": true,
+    "document": {
+      "version": 1, "kind": "source_item", "item_id": "item-1", "snapshot_id": "snapshot-1", "context": "global", "vdom_id": null,
+      "table_id": "table-1", "key_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "line_span": {"start": 1, "end": 4},
+      "feature": null, "disposition": "unsupported", "secret_present": false,
+      "fields": [{"field_id": "field-1", "disposition": "unsupported", "default_provenance": "unknown", "evidence_ref": null, "secret": false}], "references": [],
+      "semantics_ref": {"version": 1, "format": "source_semantics", "artifact_id": "semantics-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}
+    }
+  },
+  {
+    "id": "blocked-integer-question-is-not-approval", "kind": "review_question", "valid": true,
+    "document": {
+      "version": 1, "kind": "review_question", "question_id": "question-1", "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}],
+      "features": ["network_objects"], "state": "blocked", "answer_type": "integer", "options_ref": null, "answer_ref": null
+    }
+  },
+  {
+    "id": "unresolved-dependency-explicit", "kind": "dependency_decision", "valid": true,
+    "document": {
+      "version": 1, "kind": "dependency_decision", "decision_id": "dependency-1", "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}],
+      "dependent_feature": "access_policies", "dependency_feature": "identity", "resolution": "unresolved",
+      "rationale_ref": {"version": 1, "format": "source_semantics", "artifact_id": "semantics-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}
+    }
+  },
+  {
+    "id": "open-blocking-finding", "kind": "finding", "valid": true,
+    "document": {
+      "version": 1, "kind": "finding", "finding_id": "finding-1", "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}],
+      "features": ["network_objects"], "code": "unknown_default", "severity": "blocking", "state": "open", "resolution_ref": null
+    }
+  },
+  {
+    "id": "durable-intent-allow-is-a-reference-not-authority", "kind": "supervisor_command", "valid": true,
+    "document": {
+      "version": 1, "kind": "intent_ack", "project_id": "project-1", "revision_id": "revision-1", "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 4,
+      "payload": {"operation_id": "operation-1", "manifest_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "intent_sequence": 2,
+                  "intent_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "durable_record_id": "record-1", "decision": "allow"}
+    }
+  },
+  {
+    "id": "receipt-reconcile-not-automatic-retry", "kind": "supervisor_command", "valid": true,
+    "document": {
+      "version": 1, "kind": "receipt_ack", "project_id": "project-1", "revision_id": "revision-1", "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 5,
+      "payload": {"operation_id": "operation-1", "manifest_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "result_sequence": 3,
+                  "receipt_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "durable_record_id": "record-2", "decision": "reconcile"}
+    }
+  },
+  {
+    "id": "bare-boolean-ack-invalid", "kind": "supervisor_command", "valid": false,
+    "document": {
+      "version": 1, "kind": "intent_ack", "project_id": "project-1", "revision_id": "revision-1", "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 4,
+      "payload": {"operation_id": "operation-1", "manifest_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "intent_sequence": 2,
+                  "intent_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "durable_record_id": "record-1", "decision": true}
+    }
+  },
+  {
+    "id": "question-cannot-answer-with-approval-type", "kind": "review_question", "valid": false,
+    "document": {
+      "version": 1, "kind": "review_question", "question_id": "question-1", "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}],
+      "features": ["network_objects"], "state": "unresolved", "answer_type": "approval", "options_ref": null, "answer_ref": null
+    }
+  },
+  {
+    "id": "inverted-line-span-invalid", "kind": "source_item", "valid": false,
+    "document": {
+      "version": 1, "kind": "source_item", "item_id": "item-1", "snapshot_id": "snapshot-1", "context": "vdom", "vdom_id": "vdom-1",
+      "table_id": "table-1", "key_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "line_span": {"start": 4, "end": 1},
+      "feature": "network_objects", "disposition": "converted", "secret_present": false,
+      "fields": [{"field_id": "field-1", "disposition": "converted", "default_provenance": "explicit", "evidence_ref": null, "secret": false}], "references": [],
+      "semantics_ref": {"version": 1, "format": "source_semantics", "artifact_id": "semantics-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}
+    }
+  },
+  {
+    "id": "unknown-supervisor-kind-invalid", "kind": "supervisor_command", "valid": false,
+    "document": {"version": 1, "kind": "approve", "project_id": "project-1", "revision_id": "revision-1", "run_id": "run-1", "attempt": 1, "generation": 1, "sequence": 0, "payload": {}}
+  },
+  {
+    "id": "conversion-preimage-without-target", "kind": "conversion_revision", "valid": true,
+    "document": {
+      "version": 1, "kind": "conversion_revision", "project_id": "project-1", "revision_id": "revision-1", "parent_digest": null, "compiler_version": "compiler-1",
+      "source_snapshot_id": "snapshot-1", "source_snapshot_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "vdom_id": "vdom-1", "source_item_ids": ["item-1"],
+      "scope": {"version": 1, "kind": "scope", "selected": ["network_objects"], "excluded": ["service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"], "approved_dependencies": []},
+      "state": "reviewable", "questions": [], "findings": [], "dependency_decisions": [], "logical_requirements": [],
+      "answers_ref": {"version": 1, "format": "semantic_answers", "artifact_id": "answers-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+      "model_ref": {"version": 1, "format": "resource_model", "artifact_id": "model-1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "byte_length": 16}
+    }
+  },
+  {
+    "id": "target-bound-existing-resource-metadata", "kind": "reuse_decision", "valid": true,
+    "document": {
+      "version": 1, "kind": "reuse_decision", "reuse_id": "reuse-1", "requirement_id": "requirement-1", "feature": "network_objects",
+      "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}],
+      "target": {"mode": "cdfmc", "manager_id": "manager-1", "tenant_id": "tenant-1", "domain_id": "domain-1", "device_ids": ["device-1"]},
+      "resource": {"reference_id": "reference-1", "resource_type": "network_object", "resource_id": "existing-1", "manager_id": "manager-1", "domain_id": "domain-1",
+                   "observed_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ownership": "reused",
+                   "evidence_ref": {"version": 1, "format": "binding_evidence", "artifact_id": "binding-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}}
+    }
+  },
+  {
+    "id": "manifest-binds-objects-only-conversion-and-target", "kind": "execution_manifest", "valid": true,
+    "document": {
+      "version": 1, "kind": "execution_manifest",
+      "conversion": {
+        "version": 1, "kind": "conversion_revision", "project_id": "project-1", "revision_id": "revision-1", "parent_digest": null, "compiler_version": "compiler-1",
+        "source_snapshot_id": "snapshot-1", "source_snapshot_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "vdom_id": "vdom-1", "source_item_ids": ["item-1"],
+        "scope": {"version": 1, "kind": "scope", "selected": ["network_objects"], "excluded": ["service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"], "approved_dependencies": []},
+        "state": "reviewable", "questions": [], "findings": [], "dependency_decisions": [], "logical_requirements": [],
+        "answers_ref": {"version": 1, "format": "semantic_answers", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+        "model_ref": {"version": 1, "format": "resource_model", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}
+      },
+      "conversion_digest": "68da5b74b61eee274fcc1d74f8e8f752dd18cdc499a7f25a2f8d24228e146dc1",
+      "target": {"mode": "cdfmc", "manager_id": "manager-1", "tenant_id": "tenant-1", "domain_id": "domain-1", "device_ids": ["device-1"]},
+      "capabilities_ref": {"version": 1, "format": "capability_evidence", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+      "preconditions_ref": {"version": 1, "format": "precondition_evidence", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+      "binding_ref": {"version": 1, "format": "binding_evidence", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+      "reuse_decisions": [],
+      "operations": [{
+        "operation_id": "operation-1", "action": "stage", "verb": "create", "resource_type": "network_object", "effect": "manager_staging", "feature": "network_objects",
+        "source_refs": [{"snapshot_id": "snapshot-1", "item_id": "item-1"}], "dependencies": [], "resource": {"kind": "logical", "logical_id": "logical-1"},
+        "desired_ref": {"version": 1, "format": "resource_body", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+        "preconditions_ref": {"version": 1, "format": "precondition_evidence", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8},
+        "readback_ref": {"version": 1, "format": "readback_spec", "artifact_id": "artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byte_length": 8}
+      }]
+    }
+  }
+]

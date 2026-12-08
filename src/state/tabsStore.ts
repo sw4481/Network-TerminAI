@@ -49,6 +49,11 @@ export const useTabs = create<Store>((set) => ({
     set((s) => {
       // Idempotent on id: a double-mount (React strict mode) or a restore that
       // races the default slot must not spawn/register the same tab twice.
+      if (t.tab_type === "firewall-migration") {
+        const existing = s.tabs.find((x) => x.tab_type === "firewall-migration");
+        if (existing) return { activeTabId: existing.id };
+        t = { ...t, title: "Firewall Migration", shell_cmd: "", cwd: "" };
+      }
       if (s.tabs.some((x) => x.id === t.id)) return { activeTabId: t.id };
       return { tabs: [...s.tabs, t], activeTabId: t.id };
     }),

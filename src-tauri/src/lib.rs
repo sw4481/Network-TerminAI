@@ -37,6 +37,7 @@ pub mod dictation;
 pub mod drift;
 pub mod editor;
 pub mod fanout;
+mod firewall_migration;
 pub mod ftp;
 pub mod git;
 pub mod guardrails;
@@ -87,6 +88,108 @@ fn truncate_chars(value: &str, maximum: usize) -> &str {
         .char_indices()
         .nth(maximum)
         .map_or(value, |(boundary, _)| &value[..boundary])
+}
+
+fn guarded_main_config(
+    windows: &mut [tauri::utils::config::WindowConfig],
+) -> Option<tauri::utils::config::WindowConfig> {
+    windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+        .map(|window| {
+            let original = window.clone();
+            window.create = false;
+            original
+        })
+}
+
+#[cfg(test)]
+#[path = "firewall_migration_app_integration_tests.rs"]
+mod firewall_migration_app_integration_tests;
+
+#[cfg(test)]
+#[path = "firewall_migration_shutdown_tests.rs"]
+mod firewall_migration_shutdown_tests;
+
+#[cfg(all(debug_assertions, unix))]
+mod migration_path_trust;
+
+#[cfg(test)]
+#[path = "firewall_migration_python_trust_tests.rs"]
+mod firewall_migration_python_trust_tests;
+
+#[cfg(all(debug_assertions, unix))]
+fn trusted_migration_path(path: &std::path::Path) -> Option<()> {
+    trusted_migration_path_scoped(path, false)
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn trusted_migration_path_scoped(path: &std::path::Path, interpreter: bool) -> Option<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let physical = path.canonicalize().ok()?;
+    let framework_interpreter = cfg!(target_os = "macos")
+        && interpreter
+        && migration_path_trust::framework_python_target(&physical);
+    // The logical venv/package chain remains strict; only the resolved
+    // framework interpreter's physical chain can use the macOS exception.
+    for (chain, physical_chain) in [(path, false), (physical.as_path(), framework_interpreter)] {
+        for ancestor in chain.ancestors() {
+            let metadata = std::fs::symlink_metadata(ancestor).ok()?;
+            // SAFETY: geteuid has no arguments or memory-safety preconditions.
+            if !migration_path_trust::trusted_metadata(
+                metadata.uid(),
+                metadata.gid(),
+                metadata.permissions().mode(),
+                metadata.file_type().is_symlink(),
+                unsafe { libc::geteuid() },
+                physical_chain,
+            ) {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// Native build provenance anchors development workers to this compiled repository.
+/// Only metadata is inspected here; no package imports, vaults, or worker processes.
+fn attested_migration_python() -> Option<std::path::PathBuf> {
+    #[cfg(all(debug_assertions, unix))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()?
+            .canonicalize()
+            .ok()?;
+        if let Some(override_root) = std::env::var_os("CCIE_REPO_ROOT") {
+            if Path::new(&override_root).canonicalize().ok()? != repository {
+                return None;
+            }
+        }
+        let python = std::path::PathBuf::from(commands::sidecar_spawn_target().0);
+        if python != repository.join("sidecar/.venv/bin/python") {
+            return None;
+        }
+        let executable = std::fs::metadata(&python).ok()?;
+        if !executable.is_file() || executable.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+        trusted_migration_path_scoped(&python, true)?;
+        let package = repository.join("sidecar/src/ccie_sidecar/firewall_migration");
+        for name in ["__init__.py", "analysis_worker.py", "review_worker.py"] {
+            let entry = package.join(name);
+            if !std::fs::metadata(&entry).ok()?.is_file() {
+                return None;
+            }
+            trusted_migration_path(&entry)?;
+        }
+        Some(python)
+    }
+    #[cfg(not(all(debug_assertions, unix)))]
+    {
+        None
+    }
 }
 
 /// Main entry point for the CCIE Terminal application.
@@ -283,6 +386,43 @@ pub fn run() {
 
     let shutdown = app_lifecycle::ShutdownCoordinator::default();
     let shutdown_for_window_events = shutdown.clone();
+    // Prevent Tauri's automatic main-window creation: install the origin lock
+    // on the original configuration before its first document can load.
+    let mut context = tauri::generate_context!();
+    let main_window_config = guarded_main_config(&mut context.config_mut().app.windows);
+    let asset_origin = if cfg!(any(target_os = "windows", target_os = "android")) {
+        if main_window_config
+            .as_ref()
+            .is_some_and(|window| window.use_https_scheme)
+        {
+            firewall_migration::access::AssetOrigin::Https
+        } else {
+            firewall_migration::access::AssetOrigin::Http
+        }
+    } else {
+        firewall_migration::access::AssetOrigin::Tauri
+    };
+    // Development admission is native-build-only, never a frontend preference.
+    let checked_development_origin = cfg!(debug_assertions)
+        && context
+            .config()
+            .build
+            .dev_url
+            .as_ref()
+            .is_some_and(|url| url.as_str() == "http://localhost:1420/");
+    let migration_policy = || {
+        if checked_development_origin {
+            firewall_migration::access::CallerPolicy::native_development(asset_origin)
+        } else {
+            firewall_migration::access::CallerPolicy::production(asset_origin)
+        }
+    };
+    let navigation_policy = migration_policy();
+    // Release packaging is unsupported until its installed worker is attested.
+    let migration_state = commands::firewall_migration::ManagedState::new(
+        migration_policy(),
+        attested_migration_python(),
+    );
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -312,8 +452,10 @@ pub fn run() {
         .manage(state)
         .manage(config_manager)
         .manage(shutdown)
+        .manage(migration_state)
         .invoke_handler({
             let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+            commands::firewall_migration::firewall_migration_call,
             commands::telemetry::telemetry_establish,
             commands::telemetry::telemetry_start,
             commands::telemetry::telemetry_select,
@@ -1067,7 +1209,14 @@ pub fn run() {
                 handler(invoke)
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            // Respect intentionally disabled/missing main windows; never substitute
+            // a default configuration or create a second main window.
+            if let Some(config) = main_window_config.as_ref().filter(|config| config.create) {
+                tauri::WebviewWindowBuilder::from_config(app, config)?
+                    .on_navigation(move |url| navigation_policy.allows_navigation(url.as_str()))
+                    .build()?;
+            }
             // Set the Dock icon at runtime so the TerminAI icon shows in dev too
             // (bundle.icon only applies to a built .app). No-op off macOS.
             crate::macos_icon::set_dock_icon();
@@ -1393,6 +1542,13 @@ pub fn run() {
 
             // Audit — verification surfaces (pre/post change, drift, guardrails,
             // troubleshooting playbooks).
+            let firewall_migration_menu = MenuItem::with_id(
+                app,
+                "firewall_migration",
+                "Firewall Migration…",
+                true,
+                None::<&str>,
+            )?;
             let audit_menu = Submenu::with_items(
                 app,
                 "Audit",
@@ -1402,6 +1558,7 @@ pub fn run() {
                     &drift_menu,
                     &guardrails_menu,
                     &troubleshoot_menu,
+                    &firewall_migration_menu,
                 ],
             )?;
 
@@ -1468,6 +1625,42 @@ pub fn run() {
                     "view_diff" => { window.emit("menu:view_mode", "diff").ok(); }
                     "reopen_closed_tab" => { window.emit("menu:reopen_closed_tab", ()).ok(); }
                     "reopen_closed_pick" => { window.emit("menu:reopen_closed_pick", ()).ok(); }
+                    "firewall_migration" => {
+                        // Native menu activation creates only the persistent UI container.
+                        // No worker, source chooser, analysis, or PTY is started here.
+                        let state = app_handle.state::<AppState>();
+                        let db = state.db.lock();
+                        let existing = db.query_row(
+                            "SELECT id FROM tabs WHERE tab_type = 'firewall-migration' ORDER BY created_at DESC LIMIT 1",
+                            [],
+                            |row| row.get::<_, String>(0),
+                        );
+                        let id = match existing {
+                            Ok(id) => id,
+                            Err(rusqlite::Error::QueryReturnedNoRows) => uuid::Uuid::new_v4().to_string(),
+                            Err(_) => {
+                                let _ = window.emit(
+                                    "menu:firewall_migration_error",
+                                    "Unable to open Firewall Migration",
+                                );
+                                return;
+                            }
+                        };
+                        if db
+                            .execute(
+                                "INSERT INTO tabs (id, title, shell_cmd, cwd, tab_type) VALUES (?, 'Firewall Migration', '', '', 'firewall-migration') ON CONFLICT(id) DO UPDATE SET closed_at = NULL, title = 'Firewall Migration', shell_cmd = '', cwd = ''",
+                                rusqlite::params![id],
+                            )
+                            .is_ok()
+                        {
+                            let _ = window.emit("menu:firewall_migration", id);
+                        } else {
+                            let _ = window.emit(
+                                "menu:firewall_migration_error",
+                                "Unable to open Firewall Migration",
+                            );
+                        }
+                    }
                     "change_open" => { window.emit("menu:change_open", ()).ok(); }
                     "change_run_pre" => { window.emit("menu:change_run_pre", ()).ok(); }
                     "change_run_post" => { window.emit("menu:change_run_post", ()).ok(); }
@@ -1957,7 +2150,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
@@ -1992,6 +2185,9 @@ pub fn run() {
                         tracing::warn!("courses: shutdown deadline reached; startup will reconcile interrupted work");
                     }
                 }
+                // Request cancellation only on actual app exit, never on tab close
+                // or a cancelable exit request. Does not initialize the lazy core.
+                app_handle.state::<commands::firewall_migration::ManagedState>().shutdown();
                 app_lifecycle::cleanup_before_process_exit(app_handle);
             }
             _ => {}

@@ -178,17 +178,33 @@ impl VaultStore {
     }
 
     pub fn delete_envelope(&self, db: &Connection, id: &str) -> Result<(), VaultError> {
-        // Delete keyring entries for every secret first.
-        let mut stmt =
-            db.prepare("SELECT keyring_ref FROM vault_secrets WHERE envelope_id = ?1")?;
-        let refs: Vec<String> = stmt
-            .query_map(params![id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+        // External cleanup must follow a committed, FK-checked deletion, not a
+        // rollbackable outer transaction or a snapshot reference-count decision.
+        if !db.is_autocommit() {
+            return Err(VaultError::InvalidInput(
+                "envelope deletion requires an autocommit connection".into(),
+            ));
+        }
+        if !db.pragma_query_value(None, "foreign_keys", |r| r.get::<_, bool>(0))? {
+            return Err(VaultError::InvalidInput(
+                "envelope deletion requires foreign keys enabled".into(),
+            ));
+        }
+        let refs: Vec<String> = {
+            let mut stmt =
+                db.prepare("SELECT keyring_ref FROM vault_secrets WHERE envelope_id = ?1")?;
+            let refs = stmt
+                .query_map(params![id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            refs
+        };
+        // Autocommit makes this FK decision atomic with concurrent reference
+        // inserts. No SQLite writer transaction remains during keyring calls.
+        db.execute("DELETE FROM vault_envelopes WHERE id = ?1", params![id])?;
         for k in refs {
-            // Tolerate already-missing entries.
+            // Best-effort cleanup, including already-missing entries, as before.
             let _ = self.keyring.delete(&k);
         }
-        db.execute("DELETE FROM vault_envelopes WHERE id = ?1", params![id])?;
         Ok(())
     }
 

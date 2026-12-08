@@ -1,0 +1,22 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"urn:terminai:firewall-migration:source-assessment:3",
+  "description":"Fixed local composition with the unchanged v2 definitions. Semantic version 3 is not protected artifact format version 1.",
+  "type":"object","additionalProperties":false,
+  "required":["version","kind","source_sha256","source_byte_length","source_line_count","source_metadata","selected_context","scope","assessment_only","effective_resolved","absolute_resolved","execution_admitted","inventory","components","resources","issues","blocked","blocked_features","source_coverage_complete","questions","requirements"],
+  "properties":{
+    "version":{"type":"integer","const":3},"kind":{"const":"source_assessment"},
+    "source_sha256":{"$ref":"#/$defs/id"},"source_byte_length":{"type":"integer","minimum":0,"maximum":268435456},
+    "source_line_count":{"type":"integer","minimum":1,"maximum":268435457},
+    "source_metadata":{"$ref":"#/$defs/source_metadata"},"selected_context":{"$ref":"#/$defs/selected_context"},"scope":{"$ref":"#/$defs/scope"},
+    "assessment_only":{"type":"boolean","const":true},"effective_resolved":{"type":"boolean","const":false},"absolute_resolved":{"type":"boolean","const":false},"execution_admitted":{"type":"boolean","const":false},
+    "inventory":{"$ref":"#/$defs/inventory"},"components":{"type":"array","minItems":9,"maxItems":9,"items":{"$ref":"#/$defs/v3_component"}},
+    "resources":{"type":"array","maxItems":900000,"items":{"$ref":"#/$defs/v3_resource"}},
+    "issues":{"type":"array","maxItems":8300000,"items":{"$ref":"#/$defs/v3_issue"}},
+    "blocked":{"type":"boolean"},"blocked_features":{"$ref":"#/$defs/features"},
+    "source_coverage_complete":{"type":"boolean","const":false},
+    "questions":{"type":"array","maxItems":300000,"items":{"$ref":"#/$defs/v3_question"}},
+    "requirements":{"type":"array","maxItems":1100000,"items":{"$ref":"#/$defs/v3_requirement"}}
+  },
+  "$defs":{}
+}

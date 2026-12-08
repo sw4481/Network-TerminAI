@@ -1,0 +1,12 @@
+{
+  "description": "Synthetic public known-answer vector; never use this key or nonce in production.",
+  "version": 1,
+  "command": "firewall_migration_call",
+  "operation": "review",
+  "requestId": "000102030405060708090a0b0c0d0e0f",
+  "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "nonceBase64": "EBESExQVFhcYGRob",
+  "aadHex": "5446574d495043000100176669726577616c6c5f6d6967726174696f6e5f63616c6c0006726576696577000102030405060708090a0b0c0d0e0f",
+  "plaintext": "{\"version\":1,\"operation\":\"review\",\"requestId\":\"000102030405060708090a0b0c0d0e0f\",\"ok\":true,\"data\":{\"marker\":\"SYNTHETIC_PRIVATE_CANARY\"}}",
+  "ciphertextBase64": "Btzuczu6U9ykVzIsI1sGI7IiL3pyrTmT3duQAig9MaxyxXVxkNcbig1C2zWoojErI4x2Q9G7asKILg8BxaeTWz3IBhMojmkEDrBRzr3xjpwRm/3GRKcmSPWVDD2K5Zd0Xj01lN/LCfoLe/NJTi6L3AGCrXKh/Kav5LeNoiv3p1jcjYV0L8C8niqlWAbvDroNe0FFFvoh1WI="
+}

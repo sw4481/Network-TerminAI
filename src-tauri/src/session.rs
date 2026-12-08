@@ -906,6 +906,8 @@ pub fn clear_ai_messages(conn: &Connection, tab_id: &str, agent_id: Option<&str>
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TabSnapshot {
+    #[serde(default = "default_tab_type")]
+    pub tab_type: String,
     pub id: String,
     pub title: String,
     pub shell_cmd: String,
@@ -1024,6 +1026,7 @@ pub fn load_session_snapshot(conn: &Connection, name: &str) -> Result<Option<Ses
             };
             let ai_messages = get_ai_messages_by_tab(conn, &tab_id).unwrap_or_default();
             TabSnapshot {
+                tab_type,
                 id: tab_id,
                 title,
                 shell_cmd,

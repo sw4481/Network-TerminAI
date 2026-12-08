@@ -148,7 +148,14 @@ objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSRe
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 warp = "0.3"

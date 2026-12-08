@@ -1739,6 +1739,7 @@ export type AiMessage = {
 };
 
 export type TabSnapshot = {
+  tab_type?: import("./types").TabType;
   id: string;
   title: string;
   shell_cmd: string;

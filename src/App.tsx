@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from "react";
 import { listen } from '@tauri-apps/api/event';
 import { TabBar } from "./components/TabBar";
+import { FirewallMigrationTab } from "./features/firewallMigration/FirewallMigrationTab";
 import { telemetryWorkspaces } from './features/telemetry/store';
 import { CommandBlock } from "./components/CommandBlock";
 import { AgentPanel } from "./components/AgentPanel";
@@ -156,6 +157,7 @@ export default function App() {
   // after a short delay; deliberately not a generic toast framework.
   const [sharedImportNotice, setSharedImportNotice] = useState<string | null>(null);
   const [attentionError, setAttentionError] = useState<string | null>(null);
+  const [migrationOpenError, setMigrationOpenError] = useState<string | null>(null);
   // Recently-closed tab picker (View ▸ Recently Closed / menu:reopen_closed_pick).
   const [recentlyClosedOpen, setRecentlyClosedOpen] = useState(false);
   const { tabs, activeTabId, addTab } = useTabs();
@@ -492,7 +494,7 @@ export default function App() {
     const registerRestoredTab = (tab: Tab) => {
       if (navigated) {
         // Restore genuine terminal history without replacing the user's latest view.
-        useTabs.setState(state => ({ tabs: state.tabs.some(item => item.id === tab.id) ? state.tabs : [...state.tabs, tab] }));
+        useTabs.setState(state => ({ tabs: state.tabs.some(item => item.id === tab.id || tab.tab_type === "firewall-migration" && item.tab_type === "firewall-migration") ? state.tabs : [...state.tabs, tab] }));
       } else {
         registering = true;
         try { addTab(tab); } finally { registering = false; }
@@ -510,7 +512,7 @@ export default function App() {
         if (cancelled) return;
         plan = planRestore(snapshot);
         const activeSnapshot = snapshot?.tabs.find(tab => tab.id === snapshot.active_tab_id);
-        if (activeSnapshot && activeSnapshot.shell_cmd.trim() === "") {
+        if (activeSnapshot && activeSnapshot.tab_type !== "firewall-migration" && activeSnapshot.shell_cmd.trim() === "") {
           try {
             activeCanvas = (await canvasListWorkspaces()).find(tab => tab.id === activeSnapshot.id && tab.tab_type === "canvas" && tab.shell_cmd.trim() === "");
           } catch (error) {
@@ -534,6 +536,11 @@ export default function App() {
       for (const t of plan.tabs) {
         if (cancelled) return;
         try {
+          if (t.tab_type === "firewall-migration") {
+            registerRestoredTab({ id: t.id, title: "Firewall Migration", shell_cmd: "", cwd: "", created_at: t.created_at, tab_type: "firewall-migration" });
+            seeded++;
+            continue;
+          }
           // Reuse the saved id as the registry terminalId AND the backend tab id.
           terminalRegistry.getOrCreate(t.id, {
             shell: t.shell_cmd,
@@ -684,6 +691,19 @@ export default function App() {
     }));
     unlistens.push(listen('menu:fanout_groups', () => {
       setFanoutGroupsOpen(true);
+    }));
+
+    unlistens.push(listen<string>('menu:firewall_migration', (event) => {
+      if (typeof event.payload !== 'string' || !event.payload) return;
+      setMigrationOpenError(null);
+      useTabs.getState().addTab({
+        id: event.payload, title: 'Firewall Migration', shell_cmd: '', cwd: '',
+        created_at: Math.floor(Date.now() / 1000), tab_type: 'firewall-migration',
+      });
+    }));
+
+    unlistens.push(listen('menu:firewall_migration_error', () => {
+      setMigrationOpenError('Unable to open Firewall Migration. Please try again.');
     }));
 
     // Plan 08 — Drift menu events
@@ -1604,6 +1624,11 @@ export default function App() {
                     />
                   </div>
                 ))}
+              {tabs.filter((t) => t.tab_type === "firewall-migration").map((tab) => (
+                <div key={tab.id} style={{ height: "100%", display: tab.id === activeTabId ? "block" : "none" }}>
+                  <FirewallMigrationTab onOpenVaultSettings={handleOpenVault} />
+                </div>
+              ))}
               {tabs
                 .filter((t) => t.tab_type === "vault")
                 .map((tab) => (
@@ -1737,18 +1762,18 @@ export default function App() {
           </ErrorBoundary>
         </div>
       </div>
-      {(attentionError || sharedImportNotice) && (
+      {(migrationOpenError || attentionError || sharedImportNotice) && (
         <div
           className="shared-import-banner"
-          role={attentionError ? "alert" : "status"}
+          role={migrationOpenError || attentionError ? "alert" : "status"}
           aria-live="polite"
         >
-          <span>{attentionError || sharedImportNotice}</span>
+          <span>{migrationOpenError || attentionError || sharedImportNotice}</span>
           <button
             type="button"
             className="shared-import-banner-close"
             aria-label="Dismiss"
-            onClick={() => attentionError ? setAttentionError(null) : setSharedImportNotice(null)}
+            onClick={() => migrationOpenError ? setMigrationOpenError(null) : attentionError ? setAttentionError(null) : setSharedImportNotice(null)}
           >
             ×
           </button>

@@ -14,7 +14,8 @@ export type TabType =
   | "subnet"
   | "heartbeat"
   | "kanban"
-  | "canvas";
+  | "canvas"
+  | "firewall-migration";
 
 export type Tab = {
   id: string;

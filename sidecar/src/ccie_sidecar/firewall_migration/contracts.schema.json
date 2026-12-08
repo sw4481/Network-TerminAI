@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:terminai:firewall-migration:contracts:1",
+  "$defs": {
+    "feature": {"enum": ["network_objects", "service_objects", "interfaces_zones", "static_routes", "access_policies", "nat", "identity", "inspection"]},
+    "features": {"type": "array", "maxItems": 8, "uniqueItems": true, "items": {"$ref": "#/$defs/feature"}},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}(?![\\s\\S])"},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}(?![\\s\\S])"},
+    "counter": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "positive_counter": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "action": {"enum": ["stage", "prepare_target", "assign", "deploy", "cleanup"]},
+    "target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "manager_id", "tenant_id", "domain_id", "device_ids"],
+      "properties": {
+        "mode": {"enum": ["cdfmc", "on_prem_fmc"]},
+        "manager_id": {"$ref": "#/$defs/id"}, "tenant_id": {"$ref": "#/$defs/id"},
+        "domain_id": {"$ref": "#/$defs/id"},
+        "device_ids": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+      }
+    },
+    "approval_common": {
+      "type": "object",
+      "required": ["version", "kind", "approval_id", "project_id", "revision_id", "decision", "decided_at", "action"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"type": "string"},
+        "approval_id": {"$ref": "#/$defs/id"}, "project_id": {"$ref": "#/$defs/id"},
+        "revision_id": {"$ref": "#/$defs/id"}, "decision": {"const": "approved"},
+        "decided_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"},
+        "action": {"type": "string"}
+      }
+    },
+    "conversion_review": {
+      "allOf": [{"$ref": "#/$defs/approval_common"}], "unevaluatedProperties": false,
+      "required": ["conversion_digest"],
+      "properties": {
+        "kind": {"const": "conversion_review"}, "action": {"const": "review_conversion"},
+        "conversion_digest": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "execution_approval": {
+      "allOf": [{"$ref": "#/$defs/approval_common"}], "unevaluatedProperties": false,
+      "required": ["manifest_digest", "target"],
+      "properties": {
+        "kind": {"const": "execution_approval"}, "action": {"$ref": "#/$defs/action"},
+        "manifest_digest": {"$ref": "#/$defs/sha256"}, "target": {"$ref": "#/$defs/target"}
+      }
+    },
+    "empty": {"type": "object", "additionalProperties": false},
+    "progress": {
+      "type": "object", "additionalProperties": false, "required": ["completed", "total"],
+      "properties": {"completed": {"$ref": "#/$defs/counter"}, "total": {"$ref": "#/$defs/counter"}}
+    },
+    "question": {
+      "type": "object", "additionalProperties": false, "required": ["question_id"],
+      "properties": {"question_id": {"$ref": "#/$defs/id"}}
+    },
+    "artifact_ready": {
+      "type": "object", "additionalProperties": false, "required": ["artifact_id", "sha256", "byte_length"],
+      "properties": {
+        "artifact_id": {"$ref": "#/$defs/id"}, "sha256": {"$ref": "#/$defs/sha256"},
+        "byte_length": {"type": "integer", "minimum": 0, "maximum": 268435456}
+      }
+    },
+    "operation_intent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "action", "manifest_digest", "approval_id", "target"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "action": {"$ref": "#/$defs/action"},
+        "manifest_digest": {"$ref": "#/$defs/sha256"}, "approval_id": {"$ref": "#/$defs/id"},
+        "target": {"$ref": "#/$defs/target"}
+      }
+    },
+    "operation_result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "outcome", "receipt_digest"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "outcome": {"enum": ["confirmed", "failed", "unknown"]},
+        "receipt_digest": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "manager_task": {
+      "type": "object", "additionalProperties": false, "required": ["operation_id", "task_id"],
+      "properties": {"operation_id": {"$ref": "#/$defs/id"}, "task_id": {"$ref": "#/$defs/id"}}
+    },
+    "completed": {
+      "type": "object", "additionalProperties": false, "required": ["result_digest"],
+      "properties": {"result_digest": {"$ref": "#/$defs/sha256"}}
+    },
+    "error": {
+      "type": "object", "additionalProperties": false, "required": ["code"],
+      "properties": {"code": {"enum": ["invalid_contract", "cancelled", "operation_failed", "reconciliation_required"]}}
+    },
+    "worker_message": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "project_id", "revision_id", "run_id", "attempt", "generation", "sequence", "payload"],
+      "properties": {
+        "version": {"type": "integer", "const": 1},
+        "kind": {"enum": ["ready", "progress", "question", "artifact_ready", "operation_intent", "operation_result", "manager_task", "completed", "error", "cancel_ack"]},
+        "project_id": {"$ref": "#/$defs/id"}, "revision_id": {"$ref": "#/$defs/id"},
+        "run_id": {"$ref": "#/$defs/id"}, "attempt": {"$ref": "#/$defs/positive_counter"},
+        "generation": {"$ref": "#/$defs/positive_counter"}, "sequence": {"$ref": "#/$defs/counter"},
+        "payload": {"type": "object"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "ready"}, "payload": {"$ref": "#/$defs/empty"}}},
+        {"properties": {"kind": {"const": "progress"}, "payload": {"$ref": "#/$defs/progress"}}},
+        {"properties": {"kind": {"const": "question"}, "payload": {"$ref": "#/$defs/question"}}},
+        {"properties": {"kind": {"const": "artifact_ready"}, "payload": {"$ref": "#/$defs/artifact_ready"}}},
+        {"properties": {"kind": {"const": "operation_intent"}, "payload": {"$ref": "#/$defs/operation_intent"}}},
+        {"properties": {"kind": {"const": "operation_result"}, "payload": {"$ref": "#/$defs/operation_result"}}},
+        {"properties": {"kind": {"const": "manager_task"}, "payload": {"$ref": "#/$defs/manager_task"}}},
+        {"properties": {"kind": {"const": "completed"}, "payload": {"$ref": "#/$defs/completed"}}},
+        {"properties": {"kind": {"const": "error"}, "payload": {"$ref": "#/$defs/error"}}},
+        {"properties": {"kind": {"const": "cancel_ack"}, "payload": {"$ref": "#/$defs/empty"}}}
+      ]
+    },
+    "ids": {"type": "array", "maxItems": 131072, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "source_ref": {
+      "type": "object", "additionalProperties": false, "required": ["snapshot_id", "item_id"],
+      "properties": {"snapshot_id": {"$ref": "#/$defs/id"}, "item_id": {"$ref": "#/$defs/id"}}
+    },
+    "source_refs": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/source_ref"}},
+    "artifact_ref": {
+      "type": "object", "additionalProperties": false, "required": ["version", "format", "artifact_id", "sha256", "byte_length"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "artifact_id": {"$ref": "#/$defs/id"},
+        "sha256": {"$ref": "#/$defs/sha256"}, "byte_length": {"type": "integer", "minimum": 0, "maximum": 268435456},
+        "format": {"enum": ["source_text", "source_inventory", "source_semantics", "question_options", "semantic_answers", "resource_model", "resource_body", "capability_evidence", "precondition_evidence", "binding_evidence", "readback_spec", "execution_manifest"]}
+      }
+    },
+    "source_text_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "source_text"}}},
+    "inventory_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "source_inventory"}}},
+    "semantics_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "source_semantics"}}},
+    "options_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "question_options"}}},
+    "answers_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "semantic_answers"}}},
+    "model_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "resource_model"}}},
+    "body_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "resource_body"}}},
+    "capabilities_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "capability_evidence"}}},
+    "preconditions_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "precondition_evidence"}}},
+    "binding_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "binding_evidence"}}},
+    "readback_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "readback_spec"}}},
+    "manifest_ref": {"allOf": [{"$ref": "#/$defs/artifact_ref"}], "properties": {"format": {"const": "execution_manifest"}, "byte_length": {"maximum": 134217728}}},
+    "source_snapshot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "snapshot_id", "source", "fortios_version", "build", "export_kind", "completeness", "vdom_ids", "global_present", "inventory"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "source_snapshot"},
+        "snapshot_id": {"$ref": "#/$defs/id"}, "source": {"$ref": "#/$defs/source_text_ref"},
+        "fortios_version": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){1,3}(?![\\s\\S])"}]},
+        "build": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/counter"}]},
+        "export_kind": {"enum": ["full_text", "partial_text", "unknown"]}, "completeness": {"enum": ["complete", "partial", "unknown"]},
+        "vdom_ids": {"$ref": "#/$defs/ids", "minItems": 1, "maxItems": 128},
+        "global_present": {"type": "boolean"}, "inventory": {"$ref": "#/$defs/inventory_ref"}
+      }
+    },
+    "disposition": {"enum": ["converted", "irrelevant", "excluded", "unresolved", "unsupported"]},
+    "field_disposition": {
+      "type": "object", "additionalProperties": false, "required": ["field_id", "disposition", "default_provenance", "evidence_ref", "secret"],
+      "properties": {
+        "field_id": {"$ref": "#/$defs/id"}, "disposition": {"$ref": "#/$defs/disposition"},
+        "default_provenance": {"enum": ["explicit", "version_documented", "unknown"]},
+        "evidence_ref": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/semantics_ref"}]}, "secret": {"type": "boolean"}
+      }
+    },
+    "source_item": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "item_id", "snapshot_id", "context", "vdom_id", "table_id", "key_digest", "line_span", "feature", "disposition", "secret_present", "fields", "references", "semantics_ref"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "source_item"},
+        "item_id": {"$ref": "#/$defs/id"}, "snapshot_id": {"$ref": "#/$defs/id"}, "context": {"enum": ["global", "vdom"]},
+        "vdom_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]}, "table_id": {"$ref": "#/$defs/id"},
+        "key_digest": {"$ref": "#/$defs/sha256"},
+        "line_span": {"type": "object", "additionalProperties": false, "required": ["start", "end"], "properties": {"start": {"$ref": "#/$defs/positive_counter"}, "end": {"$ref": "#/$defs/positive_counter"}}},
+        "feature": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/feature"}]}, "disposition": {"$ref": "#/$defs/disposition"},
+        "secret_present": {"type": "boolean"}, "fields": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/field_disposition"}},
+        "references": {"type": "array", "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/source_ref"}},
+        "semantics_ref": {"$ref": "#/$defs/semantics_ref"}
+      }
+    },
+    "review_question": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "question_id", "source_refs", "features", "state", "answer_type", "options_ref", "answer_ref"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "review_question"}, "question_id": {"$ref": "#/$defs/id"},
+        "source_refs": {"$ref": "#/$defs/source_refs"}, "features": {"$ref": "#/$defs/features", "minItems": 1},
+        "state": {"enum": ["unresolved", "answered", "blocked"]}, "answer_type": {"enum": ["single_choice", "multiple_choice", "boolean", "integer", "reference"]},
+        "options_ref": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/options_ref"}]},
+        "answer_ref": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/answers_ref"}]}
+      }
+    },
+    "finding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "finding_id", "source_refs", "features", "code", "severity", "state", "resolution_ref"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "finding"}, "finding_id": {"$ref": "#/$defs/id"},
+        "source_refs": {"$ref": "#/$defs/source_refs"}, "features": {"$ref": "#/$defs/features", "minItems": 1},
+        "code": {"enum": ["parse_incomplete", "missing_reference", "unsupported_semantics", "unknown_default", "dependency_unresolved", "target_incompatible", "semantic_difference"]},
+        "severity": {"enum": ["info", "warning", "blocking"]}, "state": {"enum": ["open", "resolved"]},
+        "resolution_ref": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/semantics_ref"}]}
+      }
+    },
+    "dependency_decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "decision_id", "source_refs", "dependent_feature", "dependency_feature", "resolution", "rationale_ref"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "dependency_decision"}, "decision_id": {"$ref": "#/$defs/id"},
+        "source_refs": {"$ref": "#/$defs/source_refs"}, "dependent_feature": {"$ref": "#/$defs/feature"}, "dependency_feature": {"$ref": "#/$defs/feature"},
+        "resolution": {"enum": ["include", "reuse_required", "exclude_dependent", "unresolved"]}, "rationale_ref": {"$ref": "#/$defs/semantics_ref"}
+      }
+    },
+    "resource_type": {"enum": ["network_object", "service_object", "interface", "zone", "static_route", "access_policy", "access_rule", "nat_rule", "identity_binding", "inspection_policy", "assignment", "deployment"]},
+    "existing_ref": {
+      "type": "object", "additionalProperties": false, "required": ["reference_id", "resource_type", "resource_id", "manager_id", "domain_id", "observed_sha256", "ownership", "evidence_ref"],
+      "properties": {
+        "reference_id": {"$ref": "#/$defs/id"}, "resource_type": {"$ref": "#/$defs/resource_type", "not": {"enum": ["assignment", "deployment"]}}, "resource_id": {"$ref": "#/$defs/id"},
+        "manager_id": {"$ref": "#/$defs/id"}, "domain_id": {"$ref": "#/$defs/id"}, "observed_sha256": {"$ref": "#/$defs/sha256"}, "ownership": {"enum": ["owned", "reused"]}, "evidence_ref": {"$ref": "#/$defs/binding_ref"}
+      }
+    },
+    "reuse_decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "reuse_id", "requirement_id", "feature", "source_refs", "target", "resource"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "reuse_decision"}, "reuse_id": {"$ref": "#/$defs/id"},
+        "requirement_id": {"$ref": "#/$defs/id"}, "feature": {"$ref": "#/$defs/feature"}, "source_refs": {"$ref": "#/$defs/source_refs"},
+        "target": {"$ref": "#/$defs/target"}, "resource": {"$ref": "#/$defs/existing_ref"}
+      }
+    },
+    "logical_requirement": {
+      "type": "object", "additionalProperties": false, "required": ["requirement_id", "feature", "source_refs", "requirement_type", "evidence_ref"],
+      "properties": {
+        "requirement_id": {"$ref": "#/$defs/id"}, "feature": {"$ref": "#/$defs/feature"}, "source_refs": {"$ref": "#/$defs/source_refs"},
+        "requirement_type": {"enum": ["existing_equivalent", "identity_enforcement", "inspection_mapping", "target_capacity", "forwarding"]}, "evidence_ref": {"$ref": "#/$defs/semantics_ref"}
+      }
+    },
+    "conversion_revision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "project_id", "revision_id", "parent_digest", "compiler_version", "source_snapshot_id", "source_snapshot_digest", "source_sha256", "vdom_id", "source_item_ids", "scope", "state", "questions", "findings", "dependency_decisions", "logical_requirements", "answers_ref", "model_ref"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "conversion_revision"}, "project_id": {"$ref": "#/$defs/id"}, "revision_id": {"$ref": "#/$defs/id"},
+        "parent_digest": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}, "compiler_version": {"$ref": "#/$defs/id"},
+        "source_snapshot_id": {"$ref": "#/$defs/id"}, "source_snapshot_digest": {"$ref": "#/$defs/sha256"}, "source_sha256": {"$ref": "#/$defs/sha256"}, "vdom_id": {"$ref": "#/$defs/id"},
+        "source_item_ids": {"$ref": "#/$defs/ids", "minItems": 1}, "scope": {"$ref": "#/$defs/scope"}, "state": {"enum": ["blocked", "reviewable"]},
+        "questions": {"type": "array", "maxItems": 131072, "items": {"$ref": "#/$defs/review_question"}},
+        "findings": {"type": "array", "maxItems": 131072, "items": {"$ref": "#/$defs/finding"}},
+        "dependency_decisions": {"type": "array", "maxItems": 131072, "items": {"$ref": "#/$defs/dependency_decision"}},
+        "logical_requirements": {"type": "array", "maxItems": 131072, "items": {"$ref": "#/$defs/logical_requirement"}},
+        "answers_ref": {"$ref": "#/$defs/answers_ref"}, "model_ref": {"$ref": "#/$defs/model_ref"}
+      }
+    },
+    "operation_resource": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"const": "target"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "logical_id"], "properties": {"kind": {"const": "logical"}, "logical_id": {"$ref": "#/$defs/id"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "reference_id"], "properties": {"kind": {"const": "existing"}, "reference_id": {"$ref": "#/$defs/id"}}}
+      ]
+    },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "action", "verb", "resource_type", "effect", "feature", "source_refs", "dependencies", "resource", "desired_ref", "preconditions_ref", "readback_ref"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "action": {"$ref": "#/$defs/action"}, "verb": {"enum": ["create", "update", "assign", "deploy", "delete"]},
+        "resource_type": {"$ref": "#/$defs/resource_type"}, "effect": {"enum": ["manager_staging", "target_preparation", "assignment", "deployment", "owned_cleanup"]},
+        "feature": {"$ref": "#/$defs/feature"}, "source_refs": {"$ref": "#/$defs/source_refs"}, "dependencies": {"$ref": "#/$defs/ids", "maxItems": 128},
+        "resource": {"$ref": "#/$defs/operation_resource"}, "desired_ref": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/body_ref"}]},
+        "preconditions_ref": {"$ref": "#/$defs/preconditions_ref"}, "readback_ref": {"$ref": "#/$defs/readback_ref"}
+      }
+    },
+    "execution_manifest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "conversion", "conversion_digest", "target", "capabilities_ref", "preconditions_ref", "binding_ref", "reuse_decisions", "operations"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "execution_manifest"}, "conversion": {"$ref": "#/$defs/conversion_revision"},
+        "conversion_digest": {"$ref": "#/$defs/sha256"}, "target": {"$ref": "#/$defs/target"}, "capabilities_ref": {"$ref": "#/$defs/capabilities_ref"},
+        "preconditions_ref": {"$ref": "#/$defs/preconditions_ref"}, "binding_ref": {"$ref": "#/$defs/binding_ref"},
+        "reuse_decisions": {"type": "array", "maxItems": 131072, "items": {"$ref": "#/$defs/reuse_decision"}},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 131072, "items": {"$ref": "#/$defs/operation"}}
+      }
+    },
+    "analyze_command": {
+      "type": "object", "additionalProperties": false, "required": ["source_snapshot"], "properties": {"source_snapshot": {"$ref": "#/$defs/source_snapshot"}}
+    },
+    "execute_command": {
+      "type": "object", "additionalProperties": false, "required": ["manifest_digest", "manifest_ref", "approval_id", "action", "target"],
+      "properties": {"manifest_digest": {"$ref": "#/$defs/sha256"}, "manifest_ref": {"$ref": "#/$defs/manifest_ref"}, "approval_id": {"$ref": "#/$defs/id"}, "action": {"$ref": "#/$defs/action"}, "target": {"$ref": "#/$defs/target"}}
+    },
+    "intent_ack": {
+      "type": "object", "additionalProperties": false, "required": ["operation_id", "manifest_digest", "intent_sequence", "intent_digest", "durable_record_id", "decision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "manifest_digest": {"$ref": "#/$defs/sha256"}, "intent_sequence": {"$ref": "#/$defs/counter"},
+        "intent_digest": {"$ref": "#/$defs/sha256"}, "durable_record_id": {"$ref": "#/$defs/id"}, "decision": {"enum": ["allow", "deny", "reconcile"]}
+      }
+    },
+    "receipt_ack": {
+      "type": "object", "additionalProperties": false, "required": ["operation_id", "manifest_digest", "result_sequence", "receipt_digest", "durable_record_id", "decision"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/id"}, "manifest_digest": {"$ref": "#/$defs/sha256"}, "result_sequence": {"$ref": "#/$defs/counter"},
+        "receipt_digest": {"$ref": "#/$defs/sha256"}, "durable_record_id": {"$ref": "#/$defs/id"}, "decision": {"enum": ["allow", "deny", "reconcile"]}
+      }
+    },
+    "supervisor_command": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "project_id", "revision_id", "run_id", "attempt", "generation", "sequence", "payload"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"enum": ["analyze", "execute", "cancel", "intent_ack", "receipt_ack"]},
+        "project_id": {"$ref": "#/$defs/id"}, "revision_id": {"$ref": "#/$defs/id"}, "run_id": {"$ref": "#/$defs/id"},
+        "attempt": {"$ref": "#/$defs/positive_counter"}, "generation": {"$ref": "#/$defs/positive_counter"}, "sequence": {"$ref": "#/$defs/counter"}, "payload": {"type": "object"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "analyze"}, "payload": {"$ref": "#/$defs/analyze_command"}}},
+        {"properties": {"kind": {"const": "execute"}, "payload": {"$ref": "#/$defs/execute_command"}}},
+        {"properties": {"kind": {"const": "cancel"}, "payload": {"$ref": "#/$defs/empty"}}},
+        {"properties": {"kind": {"const": "intent_ack"}, "payload": {"$ref": "#/$defs/intent_ack"}}},
+        {"properties": {"kind": {"const": "receipt_ack"}, "payload": {"$ref": "#/$defs/receipt_ack"}}}
+      ]
+    },
+    "scope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "kind", "selected", "excluded", "approved_dependencies"],
+      "properties": {
+        "version": {"type": "integer", "const": 1}, "kind": {"const": "scope"},
+        "selected": {"$ref": "#/$defs/features"}, "excluded": {"$ref": "#/$defs/features"},
+        "approved_dependencies": {"$ref": "#/$defs/features"}
+      }
+    }
+  }
+}

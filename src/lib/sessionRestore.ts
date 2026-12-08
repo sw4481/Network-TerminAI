@@ -20,6 +20,7 @@ export type RestoreTab = {
   created_at: number;
   replayBytes: number[];
   managed: boolean;
+  tab_type?: "firewall-migration";
 };
 
 export type RestorePlan = {
@@ -29,17 +30,20 @@ export type RestorePlan = {
 
 /**
  * Pure reducer: turn a saved session snapshot into a restore plan. A tab is a
- * terminal iff it has a non-empty shell_cmd (API/special tabs persist empty
- * shell_cmd). Active id falls back to the first restored terminal when the
- * saved active tab was not a terminal.
+ * terminal iff it has a non-empty shell_cmd. Firewall Migration is explicitly
+ * admitted as metadata-only; other special tabs keep their existing handling.
+ * Active id falls back to the first restored tab.
  */
 export function planRestore(snapshot: SessionSnapshot | null): RestorePlan {
   if (!snapshot || snapshot.tabs.length === 0) {
     return { tabs: [], activeTabId: null };
   }
   const tabs: RestoreTab[] = snapshot.tabs
-    .filter((t) => t.shell_cmd.trim() !== "")
-    .map((t) => ({
+    .filter((t) => t.tab_type === "firewall-migration" || t.shell_cmd.trim() !== "")
+    .map((t): RestoreTab => t.tab_type === "firewall-migration" ? {
+      id: t.id, title: "Firewall Migration", shell_cmd: "", cwd: "",
+      created_at: t.created_at, replayBytes: [], managed: false, tab_type: "firewall-migration",
+    } : ({
       id: t.id,
       title: t.title,
       shell_cmd: t.shell_cmd,

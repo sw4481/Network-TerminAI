@@ -334,6 +334,15 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             return {"id": req_id, "type": "error", "message": "API updater is unavailable; no catalog update was started."}
 
+    if method == "firewall_migration.recommend":
+        from ccie_sidecar.firewall_migration.ai_advice import InvalidAdviceRequest, recommend
+        try:
+            return {"id": req_id, "type": "done", "result": recommend(params)}
+        except InvalidAdviceRequest:
+            return {"id": req_id, "type": "error", "message": "Firewall advice request was rejected."}
+        except Exception:
+            return {"id": req_id, "type": "error", "message": "Firewall AI advice is unavailable."}
+
     if method == "topolograph.import_lsdb_from_pyats":
         from ccie_sidecar.topolograph_pyats_import import (
             TopolographPyatsLsdbRequestHandler,
