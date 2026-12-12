@@ -55,7 +55,8 @@ class SplunkClient:
     credential; otherwise HTTP Basic (username/password) is used.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -89,7 +90,7 @@ class SplunkClient:
         if not self._host or not self._has_creds():
             return None
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             # Basic auth fallback when no token is configured.
             if not self._token:
                 username = (self._config.get("username") or "").strip()

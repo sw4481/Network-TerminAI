@@ -4,20 +4,34 @@ use super::{
     chat_cancellation, AppState, ApprovalDecision,
 };
 use crate::custom_integrations::{
-    import_openapi, ApprovalPreview, Record, Runtime, CHANGE_APPROVAL_PREFIX,
+    import_openapi, ApprovalPreview, ReadBinding, Record, Runtime, CHANGE_APPROVAL_PREFIX,
 };
 use parking_lot::Mutex;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
-    sync::{atomic::Ordering, Arc},
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tauri::{Emitter, State};
 
 pub(crate) fn runtime(state: &AppState) -> Result<Runtime, String> {
     Runtime::new(state.db.clone(), state.vault.clone())
+}
+
+pub(crate) fn requires_native(state: &AppState, agent_id: &str) -> Result<bool, String> {
+    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Ok(true);
+    }
+    Ok(agent_id == "network-architect"
+        && runtime(state)?
+            .list()?
+            .iter()
+            .any(|record| record.enabled && record.architect_enabled))
 }
 
 #[tauri::command]
@@ -92,10 +106,7 @@ pub fn custom_integrations_set_enabled(
     enabled: bool,
     architect_enabled: Option<bool>,
 ) -> Result<Record, String> {
-    if architect_enabled == Some(true) {
-        return Err("Architect opt-in is not available in this initial standalone slice".into());
-    }
-    let record = runtime(&state)?.set_enabled(&id, enabled)?;
+    let record = runtime(&state)?.set_availability(&id, enabled, architect_enabled)?;
     if app.emit("custom-integrations-changed", ()).is_err() {
         tracing::warn!("Could not notify agent views; refresh the picker");
     }
@@ -192,6 +203,90 @@ struct Capture {
     disconnected: bool,
 }
 
+/// Read-only liveness outside the single-threaded sidecar RPC queue. This grants
+/// no product transport or approval authority and is never included in model context.
+struct RunControl {
+    url: String,
+    capability: String,
+    closed: Arc<AtomicBool>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl RunControl {
+    async fn start(
+        cancelled: Arc<AtomicBool>,
+        runtime: Runtime,
+        bindings: Vec<ReadBinding>,
+    ) -> Result<Self, String> {
+        use axum::{
+            http::{HeaderMap, StatusCode},
+            routing::get,
+            Router,
+        };
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| "Could not start native run control")?;
+        let address = listener
+            .local_addr()
+            .map_err(|_| "Could not resolve native run control")?;
+        let capability = uuid::Uuid::new_v4().to_string();
+        let expected = capability.clone();
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_for_handler = closed.clone();
+        let runtime = Arc::new(runtime);
+        let bindings = Arc::new(bindings);
+        let app = Router::new().route(
+            "/active",
+            get(move |headers: HeaderMap| {
+                let expected = expected.clone();
+                let closed = closed_for_handler.clone();
+                let cancelled = cancelled.clone();
+                let runtime = runtime.clone();
+                let bindings = bindings.clone();
+                async move {
+                    let status = if headers
+                        .get("x-run-capability")
+                        .and_then(|value| value.to_str().ok())
+                        != Some(expected.as_str())
+                    {
+                        StatusCode::FORBIDDEN
+                    } else if closed.load(Ordering::Acquire)
+                        || cancelled.load(Ordering::Acquire)
+                        || bindings
+                            .iter()
+                            .any(|binding| runtime.validate_binding(binding).is_err())
+                    {
+                        StatusCode::GONE
+                    } else {
+                        StatusCode::NO_CONTENT
+                    };
+                    (status, [(axum::http::header::CONNECTION, "close")])
+                }
+            }),
+        );
+        let worker = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self {
+            url: format!("http://{address}/active"),
+            capability,
+            closed,
+            worker,
+        })
+    }
+
+    fn context(&self) -> Value {
+        json!({"url":self.url,"capability":self.capability})
+    }
+}
+
+impl Drop for RunControl {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.worker.abort();
+    }
+}
+
 /// No custom-agent request reaches the legacy sandbox or its credential retrieval.
 pub(crate) async fn run(
     state: &AppState,
@@ -208,8 +303,38 @@ pub(crate) async fn run(
         chat_cancellation::Registration::register(state.cancel_flags.clone(), &tab_id, run_id)?;
     let cancel = registration.flag();
     let runtime = runtime(state)?;
-    let binding = runtime.bind_with_cancel(id, cancel.clone())?;
-    let descriptor = runtime.descriptor(&binding)?;
+    let architect = id == "network-architect";
+    let mut bindings = HashMap::new();
+    let mut descriptors = Vec::new();
+    let mut blocked_origins = HashSet::new();
+    if architect {
+        let records = runtime.list()?;
+        for record in &records {
+            // Transport policy also excludes integrations not offered as tools this turn.
+            for definition in std::iter::once(&record.draft).chain(record.active.iter()) {
+                if let Some(servers) = definition["servers"].as_array() {
+                    for server in servers {
+                        let url =
+                            url::Url::parse(server.as_str().ok_or("Invalid stored API origin")?)
+                                .map_err(|_| "Invalid stored API origin")?;
+                        blocked_origins.insert(url.origin().ascii_serialization());
+                    }
+                }
+            }
+            if record.enabled && record.architect_enabled {
+                let binding = runtime.bind_architect(&record.id, cancel.clone())?;
+                descriptors.push(runtime.descriptor(&binding)?);
+                bindings.insert(record.id.clone(), binding);
+            }
+        }
+        if bindings.is_empty() || bindings.len() > 32 || blocked_origins.len() > 256 {
+            return Err("Network Architect requires 1–32 opted-in integrations and at most 256 protected origins; no legacy fallback was used".into());
+        }
+    } else {
+        let binding = runtime.bind_with_cancel(id, cancel.clone())?;
+        descriptors.push(runtime.descriptor(&binding)?);
+        bindings.insert(id.to_owned(), binding);
+    }
     if message.trim().is_empty()
         || message.len() > 48_000
         || history.len() > 10
@@ -233,8 +358,33 @@ pub(crate) async fn run(
         .flatten()
         .unwrap_or(32)
         .clamp(1, 32);
-    let mut method = "agent.custom_integration_start";
-    let mut params = json!({"thread_id": thread_id,"integration": descriptor,"message": message,"history": history,"max_steps":budget});
+    let control = if architect {
+        Some(
+            RunControl::start(
+                cancel.clone(),
+                Runtime::new(state.db.clone(), state.vault.clone())?,
+                bindings.values().cloned().collect(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut method = if architect {
+        "agent.custom_architect_start"
+    } else {
+        "agent.custom_integration_start"
+    };
+    let mut params = if architect {
+        json!({"thread_id":thread_id,"integrations":descriptors,"blocked_origins":blocked_origins,
+            "control":control.as_ref().map(RunControl::context),
+            "message":message,"history":history,"max_steps":budget})
+    } else {
+        json!({"thread_id":thread_id,"integration":descriptors[0],"message":message,"history":history,"max_steps":budget})
+    };
+    on_event
+        .send(ReactEvent::CustomIntegrationRunStarted)
+        .map_err(|_| "Agent view closed; no API request was sent")?;
     let mut seen = HashSet::new();
     let result: Result<(), String> = async {
         for _ in 0..=budget {
@@ -339,8 +489,13 @@ pub(crate) async fn run(
             let request_id = pending["request_id"]
                 .as_str()
                 .ok_or("Read request has no identity")?;
+            let target_id = pending["integration_id"]
+                .as_str()
+                .ok_or("API request has no integration identity")?;
+            let binding = bindings
+                .get(target_id)
+                .ok_or("API request is not bound to this native turn")?;
             if pending["thread_id"] != thread_id
-                || pending["integration_id"] != id
                 || uuid::Uuid::parse_str(request_id).is_err()
                 || !seen.insert(request_id.to_owned())
             {
@@ -352,14 +507,14 @@ pub(crate) async fn run(
             if seen.len() > budget {
                 return Err("Custom integration read budget reached; start a new request".into());
             }
-            runtime.descriptor(&binding)?;
+            runtime.descriptor(binding)?;
             let operation = pending["operation_id"]
                 .as_str()
                 .ok_or("Missing operation ID")?;
             let dispatched = if pending["type"] == "custom_integration_change_request" {
                 runtime
                     .request_change(
-                        &binding,
+                        binding,
                         operation,
                         pending["arguments"].clone(),
                         Duration::from_secs(300),
@@ -368,7 +523,7 @@ pub(crate) async fn run(
                     .await
             } else {
                 runtime
-                    .read(&binding, operation, pending["arguments"].clone())
+                    .read(binding, operation, pending["arguments"].clone())
                     .await
             };
             let result = match dispatched {

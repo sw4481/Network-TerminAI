@@ -30,13 +30,14 @@ def _blast_radius(method: str, path: str) -> str:
 class DevnetClient:
     """Public Cisco DevNet content-search client (no credentials)."""
 
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    def __init__(self, config: Optional[Dict[str, Any]] = None, *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
     def _ensure_session(self) -> requests.Session:
         if self._session is None:
-            self._session = requests.Session()
+            self._session = self._session_factory()
         return self._session
 
     def call(

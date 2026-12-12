@@ -50,7 +50,8 @@ class MerakiClient:
     the key is a static Bearer token so there is no login/token dance.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -62,7 +63,7 @@ class MerakiClient:
         if not self._api_key:
             return None
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             session.headers.update({
                 "Authorization": f"Bearer {self._api_key}",
                 "Accept": "application/json",
@@ -110,6 +111,8 @@ class MerakiClient:
         body: Optional[Dict] = None,
         query_params: Optional[Dict] = None,
         paginate: bool = True,
+        *,
+        include_pagination: bool = False,
     ) -> Dict[str, Any]:
         """Call a Meraki Dashboard endpoint. Returns a dict the agent json.loads-es.
 
@@ -161,8 +164,13 @@ class MerakiClient:
 
                 # Only GET list responses paginate; a dict/object is a single record.
                 if not (paginate and method == "GET" and isinstance(data, list)):
-                    return {"status_code": resp.status_code, "data": data,
-                            "error": None, "blast_radius": br}
+                    result = {"status_code": resp.status_code, "data": data,
+                              "error": None, "blast_radius": br}
+                    if include_pagination and method == "GET" and isinstance(data, list):
+                        # Trusted callers validate this link before presenting a
+                        # structured continuation; never fetch another page here.
+                        result["next_link"] = self._next_link(resp)
+                    return result
 
                 if aggregated is None:
                     aggregated = []

@@ -1287,6 +1287,7 @@ export type ReactEvent =
   | { type: "continuation_available"; thread_id: string; reason: "step_limit" }
   | { type: "custom_integration_approval_request"; request: import("./customIntegrations").CustomIntegrationApprovalRequest }
   | { type: "custom_integration_approval_closed"; request_id: string }
+  | { type: "custom_integration_run_started" }
   | {
       type: "iac_approval_request";
       thread_id: string;
@@ -1508,6 +1509,7 @@ export async function agentReactCodeRun(opts: {
   agentId: string;
   message: string;
   tabId?: string;
+  nativeRunTabId?: string;
   runId?: string;
   history?: ChatTurn[];
   streamOutput?: boolean;
@@ -1524,6 +1526,7 @@ export async function agentReactCodeRun(opts: {
     streamOutput: opts.streamOutput ?? false,
     terminalAttachment: opts.terminalAttachment ?? null,
     ...(opts.tabId ? { tabId: opts.tabId } : {}),
+    ...(opts.nativeRunTabId !== undefined ? { nativeRunTabId: opts.nativeRunTabId } : {}),
     ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.canvas ? { canvas: opts.canvas } : {}),
     onEvent: channel,

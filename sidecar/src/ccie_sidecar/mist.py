@@ -142,7 +142,8 @@ class MistClient:
     request as `Authorization: Token <api_token>`; there is no token exchange.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._http = session_factory() if session_factory else requests
         self._config = config or {}
 
     @property
@@ -183,7 +184,7 @@ class MistClient:
             path = "/" + path
         url = f"https://{_host(self._region)}{path}"
         try:
-            resp = requests.request(
+            resp = self._http.request(
                 method=method, url=url, headers=self._headers(), json=body,
                 params=query_params, verify=self._verify_ssl, timeout=30,
             )

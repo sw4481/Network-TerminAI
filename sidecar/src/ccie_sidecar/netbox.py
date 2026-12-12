@@ -42,7 +42,8 @@ class NetboxClient:
     sessions.db, same as the Settings → NetBox tab).
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -70,7 +71,7 @@ class NetboxClient:
         if not self._base or not self._token:
             return None
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             session.headers.update({
                 "Authorization": f"Token {self._token}",
                 "Accept": "application/json",

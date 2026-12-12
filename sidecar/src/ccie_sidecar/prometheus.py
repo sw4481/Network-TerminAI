@@ -30,7 +30,8 @@ class PrometheusClient:
     dict (sourced from sessions.db, same as the Settings → Prometheus tab).
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -44,7 +45,7 @@ class PrometheusClient:
 
     def _ensure_session(self) -> requests.Session:
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             username = (self._config.get("username") or "").strip()
             password = self._config.get("password") or ""
             if username:

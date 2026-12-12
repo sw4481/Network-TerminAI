@@ -1706,11 +1706,13 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
         return {"id": req_id, "type": "stream", "method": method, "params": params}
 
-    if method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel"}:
+    if method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel",
+                  "agent.custom_architect_start"}:
         from ccie_sidecar.agents.custom_integrations_runtime import validate_request
 
         try:
-            validate_request(params, resume=method.endswith("_resume"), cancel=method.endswith("_cancel"))
+            validate_request(params, resume=method.endswith("_resume"), cancel=method.endswith("_cancel"),
+                             architect=method == "agent.custom_architect_start")
         except (ValueError, TypeError):
             return {"id": req_id, "type": "error", "message": "Invalid custom integration request"}
         return {"id": req_id, "type": "stream", "method": method, "params": params}
@@ -2316,7 +2318,8 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
                     stdout.write(json.dumps(err_msg) + "\n")
                     stdout.flush()
 
-            elif method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel"}:
+            elif method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel",
+                            "agent.custom_architect_start"}:
                 import asyncio
                 from ccie_sidecar.agents import custom_integrations_runtime
 
@@ -2327,6 +2330,7 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
                 try:
                     handler = {
                         "agent.custom_integration_start": custom_integrations_runtime.start,
+                        "agent.custom_architect_start": custom_integrations_runtime.architect_start,
                         "agent.custom_integration_resume": custom_integrations_runtime.resume,
                         "agent.custom_integration_cancel": custom_integrations_runtime.cancel,
                     }[method]

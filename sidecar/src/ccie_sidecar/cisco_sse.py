@@ -66,13 +66,13 @@ class _Failure(Exception):
 class CiscoSseClient:
     """Explicit config serves unsaved-form tests; config_loader rereads DB per call."""
 
-    def __init__(self, config: dict[str, Any] | None = None, *, config_loader: Callable | None = None):
+    def __init__(self, config: dict[str, Any] | None = None, *, config_loader: Callable | None = None, session_factory=None):
         self._config = config
         self._config_loader = config_loader
         self._identity = None
         self._token: str | None = None
         self._expires_at = 0.0
-        self._session = requests.Session()
+        self._session = (session_factory or requests.Session)()
         # No netrc auth override, ambient proxies, cookies or cloud TLS opt-out.
         self._session.trust_env = False
         self._lock = threading.Lock()

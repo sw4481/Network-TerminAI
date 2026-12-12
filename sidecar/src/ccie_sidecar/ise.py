@@ -109,7 +109,8 @@ class IseClient:
     # MnT ride the standard admin HTTPS port.
     _PORTS = {"ers": 9060, "openapi": 443, "mnt": 443}
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -127,7 +128,7 @@ class IseClient:
         if not self._host or not username:
             return None
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             session.auth = (username, password)
             if not self._verify_ssl:
                 from ccie_sidecar.tls import mount_unverified_tls

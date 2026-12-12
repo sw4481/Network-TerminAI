@@ -427,6 +427,7 @@ pub async fn ai_analyze_error(
 #[derive(Debug, serde::Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReactEvent {
+    CustomIntegrationRunStarted,
     CustomIntegrationApprovalRequest {
         request: crate::custom_integrations::ApprovalPreview,
     },
@@ -929,9 +930,9 @@ pub async fn agent_react_run(
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
-    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+    if super::custom_integrations::requires_native(&state, &agent_id)? {
         return Err(
-            "Custom integrations require the isolated structured-read execution path".into(),
+            "Custom-capable agents require the native structured API execution path".into(),
         );
     }
     tracing::info!(agent_id = %agent_id, message_len = message.len(), history_len = history.len(), "agent_react_run starting");
@@ -1102,8 +1103,8 @@ pub async fn agent_code_exec_run(
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
-    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
-        return Err("Custom integrations cannot execute Python or attached tools".into());
+    if super::custom_integrations::requires_native(&state, &agent_id)? {
+        return Err("Custom-capable agents cannot execute Python or attached tools".into());
     }
     tracing::info!(agent_id = %agent_id, message_len = message.len(), history_len = history.len(), "agent_code_exec_run starting");
 
@@ -1299,13 +1300,14 @@ pub async fn agent_react_code_run(
     terminal_attachment: Option<crate::terminal_agent::TerminalAttachment>,
     canvas: Option<serde_json::Value>,
     run_id: Option<String>,
+    native_run_tab_id: Option<String>,
     state: State<'_, AppState>,
     on_event: tauri::ipc::Channel<ReactEvent>,
 ) -> Result<(), String> {
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
-    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+    if super::custom_integrations::requires_native(&state, &agent_id)? {
         if terminal_attachment.is_some() || canvas.is_some() {
             return Err(
                 "Custom integration agents do not accept terminal or Canvas capabilities".into(),
@@ -1316,9 +1318,10 @@ pub async fn agent_react_code_run(
             &agent_id,
             message,
             history,
-            tab_id
+            native_run_tab_id
                 .as_deref()
-                .ok_or("A terminal tab is required for the custom-agent run")?,
+                .or(tab_id.as_deref())
+                .ok_or("A native run ownership tab is required for this agent")?,
             run_id.as_deref(),
             stream_output.unwrap_or(false),
             on_event,

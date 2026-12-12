@@ -328,7 +328,7 @@ describe("AgentPanel", () => {
     expect(useChatStore.getState().messages[key]).toEqual([message]);
   });
 
-  it("leaves ordinary Architect arguments exactly unchanged and adds no Canvas calls", async () => {
+  it("adds separate native ownership IDs without granting ordinary Architect pane context or Canvas access", async () => {
     invokeMock.mockImplementation(canvasInvoke);
     const user = userEvent.setup();
     render(<AgentPanel tabId="ordinary" isOpen onToggle={() => {}} />);
@@ -337,7 +337,7 @@ describe("AgentPanel", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
     expect(invokeMock).toHaveBeenCalledWith("agent_react_code_run", {
       agentId: "network-architect", message: "Ordinary question", history: [], streamOutput: false,
-      terminalAttachment: null, onEvent: expect.any(Object),
+      terminalAttachment: null, onEvent: expect.any(Object), nativeRunTabId: "ordinary", runId: expect.any(String),
     });
     expect(invokeMock.mock.calls.some(([name]) => name.startsWith("canvas_"))).toBe(false);
   });

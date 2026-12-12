@@ -581,6 +581,12 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       return;
     }
     if (turn?.settled) return;
+    if (event.type === "custom_integration_run_started") {
+      // Only the native broker emits this marker; legacy Architect runs keep
+      // their existing execution and cancellation contract.
+      if (turn) turn.execution = "custom-read";
+      return;
+    }
     if (event.type === "transport_error") {
       handleReactCodeEvent({ type: "error", message: event.message }, keyForTurn, streamOutput, turn, invocation, true);
       return;
@@ -1218,7 +1224,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           history,
           streamOutput: streamOutputForTurn,
           terminalAttachment,
-          ...(isCustomIntegration ? { tabId, runId: turn.attention.runId } : {}),
+          ...(isCustomIntegration ? { tabId, runId: turn.attention.runId }
+            : activeAgentForTab === "network-architect" ? { nativeRunTabId: tabId, runId: turn.attention.runId } : {}),
           ...(turn.canvas ? { canvas: turn.canvas } : {}),
           onEvent: (event) => handleReactCodeEvent(
             event,

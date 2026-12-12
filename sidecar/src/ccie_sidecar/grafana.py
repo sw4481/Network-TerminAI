@@ -47,7 +47,8 @@ class GrafanaClient:
     requests.Session reuses the connection across calls.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
 
@@ -65,7 +66,7 @@ class GrafanaClient:
 
     def _ensure_session(self) -> requests.Session:
         if self._session is None:
-            self._session = requests.Session()
+            self._session = self._session_factory()
         return self._session
 
     def call(

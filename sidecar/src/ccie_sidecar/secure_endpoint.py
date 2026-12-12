@@ -62,7 +62,9 @@ class SecureEndpointClient:
     a bearer token (UNVERIFIED against hardware).
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
+        self._token_http = session_factory() if session_factory else requests
         self._config = config or {}
         self._session: Optional[requests.Session] = None
         self._bearer: Optional[str] = None
@@ -85,7 +87,7 @@ class SecureEndpointClient:
         if not client_id or not api_key:
             return None
         if self._session is None:
-            session = requests.Session()
+            session = self._session_factory()
             if self._auth_mode == "v1_basic":
                 session.auth = (client_id, api_key)
             self._session = session
@@ -101,7 +103,7 @@ class SecureEndpointClient:
         secret = self._config.get("api_key") or ""
         token_url = f"https://{_region_token_host(self._region)}/iroh/oauth2/token"
         try:
-            resp = requests.post(
+            resp = self._token_http.post(
                 token_url,
                 auth=(client_id, secret),
                 data={"grant_type": "client_credentials"},

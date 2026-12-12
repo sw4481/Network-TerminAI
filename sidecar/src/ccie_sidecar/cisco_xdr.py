@@ -160,7 +160,8 @@ class CiscoXdrClient:
     minted against the IROH host and shared across all four host families.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._http = session_factory() if session_factory else requests
         self._config = config or {}
         self._bearer: Optional[str] = None
 
@@ -182,7 +183,7 @@ class CiscoXdrClient:
             return None
         token_url = f"https://{_iroh_host(self._region)}/iroh/oauth2/token"
         try:
-            resp = requests.post(
+            resp = self._http.post(
                 token_url,
                 auth=(client_id, secret),
                 data={"grant_type": "client_credentials"},
@@ -233,7 +234,7 @@ class CiscoXdrClient:
             "Authorization": f"Bearer {token}",
         }
         try:
-            resp = requests.request(
+            resp = self._http.request(
                 method=method, url=url, headers=headers, json=body,
                 params=query_params, verify=self._verify_ssl, timeout=30,
             )
@@ -242,7 +243,7 @@ class CiscoXdrClient:
                 token = self._ensure_bearer(force=True)
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
-                    resp = requests.request(
+                    resp = self._http.request(
                         method=method, url=url, headers=headers, json=body,
                         params=query_params, verify=self._verify_ssl, timeout=30,
                     )

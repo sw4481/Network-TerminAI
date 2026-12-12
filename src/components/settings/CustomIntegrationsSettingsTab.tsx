@@ -118,6 +118,14 @@ export default function CustomIntegrationsSettingsTab() {
       setStatus('Integration activated. Select its agent in the normal agent picker.');
     });
   }
+  async function setArchitectEnabled(architectEnabled: boolean) {
+    if (!record?.enabled || !record.active) return;
+    await perform(async () => {
+      const updated = await customIntegrationsSetEnabled(record.id, record.enabled, architectEnabled);
+      updateRecord(updated);
+      setStatus(updated.architect_enabled ? 'Integration is available to Network Architect.' : 'Integration is not available to Network Architect.');
+    });
+  }
   async function disable() {
     await perform(async () => {
       if (!record) return;
@@ -134,7 +142,7 @@ export default function CustomIntegrationsSettingsTab() {
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
       <p>Pasted OpenAPI 3 JSON, Basic authentication, and static GET, POST, PUT, PATCH, DELETE operations with JSON bodies are supported. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
-      <p>URL imports, conversational AI, other authentication, parameters, custom headers, form/file uploads, and Architect support follow later.</p>
+      <p>URL imports, conversational AI, other authentication, parameters, custom headers, form/file uploads, and Network Architect delegation follow later.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations
@@ -213,6 +221,15 @@ export default function CustomIntegrationsSettingsTab() {
               <input type="password" autoComplete="off" value={credentials[key] ?? ''} onChange={event => { setCredentials({ ...credentials, [key]: event.target.value }); setDirty(true); }} />
             </label>)}
           </fieldset>
+          {record && <>
+            <label className="ise-checkbox-label">
+              <input type="checkbox" checked={record.architect_enabled ?? false} disabled={busy || !record.enabled || !record.active}
+                onChange={event => void setArchitectEnabled(event.target.checked)} />Use in Network Architect
+            </label>
+            <p>Network Architect’s strict catalog lane combines opted-in custom native integrations—all supported operations, with exact approval for changes—with vetted built-in inventory reads only.</p>
+            <p>Legacy Python, SSH, MCP, proxy, query, and shell tools are blocked in this lane. Built-in standalone agents and built-in-only Network Architect runs are unchanged.</p>
+            <p>Activate the integration before opting in. Turning this off leaves the standalone agent active.</p>
+          </>}
           <div className="ise-actions">
             <button className="ise-btn-secondary" disabled={busy} onClick={() => void save()}>Save draft</button>
             <button className="ise-btn-secondary" disabled={busy || dirty || !record?.configured || !testOperation} onClick={() => void test()}>Test connection</button>

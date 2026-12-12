@@ -38,6 +38,8 @@ struct Stored {
     generation: u64,
     #[serde(default)]
     revocation_epoch: u64,
+    #[serde(default)]
+    architect_epoch: u64,
     tested: Option<Stamp>,
     active_stamp: Option<Stamp>,
 }
@@ -56,6 +58,7 @@ pub struct ReadBinding {
     id: String,
     stamp: Stamp,
     revocation_epoch: u64,
+    architect_epoch: Option<u64>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -203,6 +206,7 @@ impl Runtime {
                     secret_id: None,
                     generation: 0,
                     revocation_epoch: 0,
+                    architect_epoch: 0,
                     tested: None,
                     active_stamp: None,
                 },
@@ -379,19 +383,58 @@ impl Runtime {
         Ok(self.public(&stored))
     }
 
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Record, String> {
+    pub fn set_availability(
+        &self,
+        id: &str,
+        enabled: bool,
+        architect_enabled: Option<bool>,
+    ) -> Result<Record, String> {
         let (mut stored, old) = self.load(id)?;
-        if enabled {
+        if architect_enabled == Some(true) && !enabled {
+            return Err("Activate and enable the integration before Architect opt-in".into());
+        }
+        let architect = enabled && architect_enabled.unwrap_or(stored.record.architect_enabled);
+        if (enabled && !stored.record.enabled) || (architect && !stored.record.architect_enabled) {
             self.check_active(&stored)?;
         }
-        stored.revocation_epoch = stored
-            .revocation_epoch
-            .checked_add(1)
-            .ok_or("Run revocation epoch exhausted")?;
+        if stored.record.enabled != enabled {
+            stored.revocation_epoch = stored
+                .revocation_epoch
+                .checked_add(1)
+                .ok_or("Run revocation epoch exhausted")?;
+        }
+        if stored.record.architect_enabled != architect {
+            stored.architect_epoch = stored
+                .architect_epoch
+                .checked_add(1)
+                .ok_or("Architect revocation epoch exhausted")?;
+        }
         stored.record.enabled = enabled;
-        stored.record.architect_enabled = false;
+        stored.record.architect_enabled = architect;
         self.write(&stored, Some(&old))?;
         Ok(self.public(&stored))
+    }
+
+    pub fn bind_architect(
+        &self,
+        id: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<ReadBinding, String> {
+        let (stored, _) = self.load(id)?;
+        if !stored.record.enabled || !stored.record.architect_enabled {
+            return Err("Integration is not enabled and opted into Network Architect".into());
+        }
+        Ok(ReadBinding {
+            id: id.to_owned(),
+            stamp: self.check_active(&stored)?,
+            revocation_epoch: stored.revocation_epoch,
+            architect_epoch: Some(stored.architect_epoch),
+            cancelled,
+        })
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Record, String> {
+        self.set_availability(id, enabled, None)
     }
 
     fn check_active(&self, stored: &Stored) -> Result<Stamp, String> {
@@ -406,6 +449,28 @@ impl Runtime {
             return Err("Credentials or configuration changed; test and activate again".into());
         }
         Ok(current)
+    }
+
+    fn check_binding(&self, stored: &Stored, binding: &ReadBinding) -> Result<Stamp, String> {
+        if binding.cancelled.load(Ordering::Acquire)
+            || !stored.record.enabled
+            || stored.revocation_epoch != binding.revocation_epoch
+            || binding.architect_epoch.is_some_and(|epoch| {
+                !stored.record.architect_enabled || stored.architect_epoch != epoch
+            })
+        {
+            return Err("Integration run is stale or disabled".into());
+        }
+        let current = self.check_active(stored)?;
+        if current != binding.stamp {
+            return Err("Integration configuration or vault session changed".into());
+        }
+        Ok(current)
+    }
+
+    pub(crate) fn validate_binding(&self, binding: &ReadBinding) -> Result<(), String> {
+        let (stored, _) = self.load(&binding.id)?;
+        self.check_binding(&stored, binding).map(|_| ())
     }
 
     /// The normal picker and execution both resolve the same native active definitions.
@@ -450,6 +515,7 @@ impl Runtime {
             id: id.to_string(),
             stamp: self.check_active(&stored)?,
             revocation_epoch: stored.revocation_epoch,
+            architect_epoch: None,
             cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -467,13 +533,7 @@ impl Runtime {
     /// Whitelisted model context, deliberately excluding origins, settings and vault references.
     pub fn descriptor(&self, binding: &ReadBinding) -> Result<Value, String> {
         let (stored, _) = self.load(&binding.id)?;
-        if binding.cancelled.load(Ordering::Acquire)
-            || !stored.record.enabled
-            || stored.revocation_epoch != binding.revocation_epoch
-            || self.check_active(&stored)? != binding.stamp
-        {
-            return Err("Integration run is stale or disabled".into());
-        }
+        self.check_binding(&stored, binding)?;
         let definition = stored
             .record
             .active
@@ -509,13 +569,7 @@ impl Runtime {
         arguments: Value,
     ) -> Result<Value, String> {
         let (stored, _) = self.load(&binding.id)?;
-        if binding.cancelled.load(Ordering::Acquire)
-            || !stored.record.enabled
-            || stored.revocation_epoch != binding.revocation_epoch
-            || self.check_active(&stored)? != binding.stamp
-        {
-            return Err("Integration run is stale or disabled".into());
-        }
+        self.check_binding(&stored, binding)?;
         let definition = stored
             .record
             .active
@@ -621,9 +675,21 @@ impl Runtime {
         {
             return Err("Approval preview exceeds 512 KiB; submit a smaller proposal".into());
         }
+        let revoked = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let current = self
+                    .load(&binding.id)
+                    .and_then(|(stored, _)| self.check_binding(&stored, binding));
+                if let Err(error) = current {
+                    break error;
+                }
+            }
+        };
         let decision = tokio::select! {
             biased;
             _ = wait_cancelled(&binding.cancelled) => return Err("Change cancelled; no request was sent".into()),
+            error = revoked => return Err(format!("{error}; approval revoked and no request was sent")),
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => return Err("Approval expired; no request was sent".into()),
             decision = ask(preview) => decision?,
         };
@@ -707,10 +773,7 @@ impl Runtime {
         // Admission is revalidated after asynchronous DNS work, immediately before dispatch.
         let (latest, _) = self.load(&stored.record.id)?;
         let current = if let Some(binding) = binding {
-            if !latest.record.enabled || latest.revocation_epoch != binding.revocation_epoch {
-                return Err("Integration was disabled".into());
-            }
-            self.check_active(&latest)?
+            self.check_binding(&latest, binding)?
         } else {
             self.stamp(&latest, latest.record.revision)?
         };
@@ -1216,3 +1279,7 @@ mod tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_23_tests.rs"]
 mod issue_23_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_24_tests.rs"]
+mod issue_24_tests;

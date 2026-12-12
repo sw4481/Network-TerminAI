@@ -51,7 +51,8 @@ class FmcClient:
     on a 401 before retrying.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: Optional[requests.Session] = None
         self._token: Optional[str] = None
@@ -74,7 +75,7 @@ class FmcClient:
         if not self._host or not username:
             return None
         if self._session is None:
-            self._session = requests.Session()
+            self._session = self._session_factory()
         return self._session
 
     def _authenticate(self, session: requests.Session) -> bool:

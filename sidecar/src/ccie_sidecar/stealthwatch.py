@@ -29,7 +29,8 @@ class StealthwatchClient:
     calls and re-authenticates once on a 401, matching the MCP server's logic.
     """
 
-    def __init__(self, config: Optional[Dict[str, Any]]):
+    def __init__(self, config: Optional[Dict[str, Any]], *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         # A persistent session auto-carries the auth cookies Stealthwatch sets
         # on login (XSRF-TOKEN + stealthwatch.jwt). The XSRF token must also be
@@ -57,7 +58,7 @@ class StealthwatchClient:
         password = self._config.get("password") or ""
         if not host or not username or not password:
             return False
-        session = requests.Session()
+        session = self._session_factory()
         if not self._verify_ssl:
             from ccie_sidecar.tls import mount_unverified_tls
             mount_unverified_tls(session)

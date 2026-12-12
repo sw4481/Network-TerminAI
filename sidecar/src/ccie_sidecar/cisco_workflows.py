@@ -45,7 +45,8 @@ def _redact(value: Any, key: str) -> Any:
 class CiscoWorkflowsClient:
     """Fixed-origin JSON transport. Only the approved StructuredTool may call apply."""
 
-    def __init__(self, config: dict[str, Any] | None):
+    def __init__(self, config: dict[str, Any] | None, *, session_factory=None):
+        self._session_factory = session_factory or requests.Session
         self._config = config or {}
         self._session: requests.Session | None = None
 
@@ -111,7 +112,7 @@ class CiscoWorkflowsClient:
             return self._result(0, None, "Cisco Workflows body must be valid JSON.", risk)
         try:
             if self._session is None:
-                self._session = requests.Session()
+                self._session = self._session_factory()
             resp = self._session.request(
                 method, f"{_ROOT}{org}{path}",
                 headers={"Authorization": f"Bearer {key}", "Accept": "application/json", "Content-Type": "application/json"},

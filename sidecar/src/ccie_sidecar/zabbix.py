@@ -40,10 +40,12 @@ def redact_params(value: Any) -> Any:
     return value
 
 class ZabbixClient:
-    def __init__(self, config: Optional[dict[str, Any]]): self._config, self._session = config or {}, None
+    def __init__(self, config: Optional[dict[str, Any]], *, session_factory=None):
+        self._config, self._session = config or {}, None
+        self._session_factory = session_factory or requests.Session
     def _ensure_session(self):
         if self._session is None:
-            self._session = requests.Session()
+            self._session = self._session_factory()
             # Retry only failures that occur while establishing the connection.
             # Never replay a POST after it was sent or after a response started.
             retry = Retry(
