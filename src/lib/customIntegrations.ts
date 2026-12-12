@@ -33,8 +33,9 @@ export type IntegrationBuildResult = {
   reply: string; definition: CustomIntegrationDefinition | null; questions: string[];
 };
 export type CustomIntegrationApprovalRequest = {
-  request_id: string; integration_id: string; name: string; method: string; url: string;
-  body: unknown; query: unknown; summary: string;
+  request_id: string; integration_id: string; operation_id: string; name: string;
+  method: string; url: string; query: unknown; headers: Record<string, string>;
+  body: unknown; has_body: boolean; summary: string; expires_at_ms: number;
 };
 
 export const customIntegrationsList = () => invoke<CustomIntegrationRecord[]>('custom_integrations_list');

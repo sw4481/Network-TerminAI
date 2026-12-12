@@ -403,7 +403,7 @@ fn pasted_openapi_inventories_every_operation_without_granting_read_authority() 
     );
     assert!(
         operations.iter().find(|op| op["id"] == "delete").unwrap()["unsupported_reason"]
-            .is_string()
+            .is_null()
     );
     let rt = runtime();
     assert!(!rt.save(None, draft).unwrap().enabled);

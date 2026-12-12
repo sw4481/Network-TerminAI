@@ -1,5 +1,5 @@
 //! Native authority for reviewed custom REST reads. No credentials enter the planner.
-use crate::commands::VaultState;
+use crate::commands::{ApprovalDecision, VaultState};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -57,6 +57,33 @@ pub struct ReadBinding {
     stamp: Stamp,
     revocation_epoch: u64,
     cancelled: Arc<AtomicBool>,
+}
+
+pub(crate) const CHANGE_APPROVAL_PREFIX: &str = "custom-change-";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ApprovalPreview {
+    pub request_id: String,
+    pub integration_id: String,
+    pub operation_id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub query: Value,
+    pub headers: Value,
+    pub body: Value,
+    pub has_body: bool,
+    pub summary: String,
+    pub expires_at_ms: u64,
+}
+
+// Not deserializable or cloneable: the native snapshot is consumed by one dispatch.
+struct NativeRequest {
+    method: reqwest::Method,
+    url: url::Url,
+    body: Option<Zeroizing<Vec<u8>>>,
+    approved_change: bool,
+    expires: Option<Instant>,
 }
 
 #[derive(Deserialize)]
@@ -233,10 +260,14 @@ impl Runtime {
             .filter(|a| !a.is_empty())
             .ok_or("Explicitly review at least one operation as non-mutating")?;
         for read in reads {
-            route(
-                &stored.record.draft,
-                read.as_str().ok_or("Invalid reviewed operation")?,
-            )?;
+            let id = read.as_str().ok_or("Invalid reviewed operation")?;
+            let candidate = operation(&stored.record.draft, id)?;
+            if candidate["read_only"] != true
+                || !["GET", "POST"].contains(&candidate["method"].as_str().unwrap_or(""))
+            {
+                return Err("Only explicitly reviewed GET/POST operations may be automatic reads; other methods always require approval".into());
+            }
+            route(&stored.record.draft, id)?;
         }
         if !reads
             .iter()
@@ -312,9 +343,13 @@ impl Runtime {
         let operation = stored.record.draft["test_operation"]
             .as_str()
             .ok_or("Select a safe test operation")?;
-        let result = self
-            .fetch(&stored, &stored.record.draft, operation, &stamp, None)
-            .await?;
+        if !reviewed_read(&stored, &stored.record.draft, operation) {
+            return Err(
+                "Connection tests require an explicitly reviewed non-mutating operation".into(),
+            );
+        }
+        let request = prepare_request(&stored.record.draft, operation, json!({}))?;
+        let result = self.fetch(&stored, request, &stamp, None).await?;
         let (mut current, old) = self.load(id)?;
         if self.stamp(&current, current.record.revision)? != stamp {
             return Err("Configuration changed during the connection test".into());
@@ -450,13 +485,14 @@ impl Runtime {
             .iter()
             .map(|operation| {
                 let id = operation["id"].as_str().unwrap_or("");
-                let reviewed = stored.record.values["reviewed_reads"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|value| value == id));
+                let reviewed = reviewed_read(&stored, definition, id);
                 json!({"id": id, "method": operation["method"], "path": operation["path"],
                 "summary": operation["summary"].as_str().unwrap_or(id),
-                "read_only": operation["read_only"] == true,
-                "executable": reviewed && route(definition, id).is_ok()})
+                "read_only": reviewed && operation["read_only"] == true,
+                "executable": reviewed && operation["read_only"] == true && route(definition, id).is_ok(),
+                "can_change": !(reviewed && operation["read_only"] == true) && route(definition, id).is_ok(),
+                "parameters": operation["parameters"].as_array().cloned().unwrap_or_default(),
+                "request_body": operation["request_body"]})
             })
             .collect::<Vec<_>>();
         Ok(
@@ -472,9 +508,6 @@ impl Runtime {
         operation: &str,
         arguments: Value,
     ) -> Result<Value, String> {
-        if arguments.as_object().is_none_or(|a| !a.is_empty()) {
-            return Err("This initial slice accepts static reads without arguments only".into());
-        }
         let (stored, _) = self.load(&binding.id)?;
         if binding.cancelled.load(Ordering::Acquire)
             || !stored.record.enabled
@@ -488,28 +521,151 @@ impl Runtime {
             .active
             .as_ref()
             .ok_or("Integration is not active")?;
+        if !reviewed_read(&stored, definition, operation) {
+            return Err("Operation requires a fresh native user approval".into());
+        }
+        let request = prepare_request(definition, operation, arguments)?;
         tokio::select! {
             biased;
             _ = wait_cancelled(&binding.cancelled) => Err("Custom integration read cancelled".into()),
-            result = self.fetch(&stored, definition, operation, &binding.stamp, Some(binding)) => result,
+            result = self.fetch(&stored, request, &binding.stamp, Some(binding)) => result,
+        }
+    }
+
+    pub async fn request_change<F, Fut>(
+        &self,
+        binding: &ReadBinding,
+        operation_id: &str,
+        arguments: Value,
+        ttl: Duration,
+        ask: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(ApprovalPreview) -> Fut,
+        Fut: std::future::Future<Output = Result<ApprovalDecision, String>>,
+    {
+        if ttl.is_zero() || ttl > Duration::from_secs(300) {
+            return Err("Invalid approval lifetime".into());
+        }
+        self.descriptor(binding)?;
+        let (stored, _) = self.load(&binding.id)?;
+        let definition = stored
+            .record
+            .active
+            .as_ref()
+            .ok_or("Integration is not active")?;
+        let mut request = prepare_request(definition, operation_id, arguments)?;
+        let deadline = Instant::now() + ttl;
+        let mut public_body = match &request.body {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(|_| "Invalid canonical body")?,
+            None => Value::Null,
+        };
+        // Decryption is confined to this block; credentials do not survive the approval wait.
+        {
+            let plaintext = self
+                .vault
+                .store
+                .read_secret(
+                    &self.db.lock(),
+                    &self.vault.lock,
+                    stored
+                        .secret_id
+                        .as_deref()
+                        .ok_or("Configure credentials first")?,
+                )
+                .map_err(|_| "Unlock the vault before proposing a change")?;
+            let credentials: Credentials =
+                serde_json::from_slice(&plaintext).map_err(|_| "Invalid stored credentials")?;
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let encoded = Zeroizing::new(
+                STANDARD.encode(format!("{}:{}", credentials.username, credentials.password)),
+            );
+            redact(
+                &mut public_body,
+                &credentials.username,
+                &[&credentials.password, &encoded],
+            );
+        }
+        let preview = ApprovalPreview {
+            request_id: format!("{CHANGE_APPROVAL_PREFIX}{}", uuid::Uuid::new_v4()),
+            integration_id: binding.id.clone(),
+            operation_id: operation_id.to_owned(),
+            name: definition["name"]
+                .as_str()
+                .unwrap_or("Custom integration")
+                .to_owned(),
+            method: request.method.to_string(),
+            url: request.url.to_string(),
+            query: json!({}),
+            headers: if request.body.is_some() {
+                json!({"Content-Type":"application/json"})
+            } else {
+                json!({})
+            },
+            body: public_body,
+            has_body: request.body.is_some(),
+            summary: operation(definition, operation_id)?["summary"]
+                .as_str()
+                .unwrap_or(operation_id)
+                .to_owned(),
+            expires_at_ms: SystemTime::now()
+                .checked_add(ttl)
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+                .unwrap_or(0),
+        };
+        if serde_json::to_vec(&preview)
+            .map_err(|_| "Invalid preview")?
+            .len()
+            > 512 * 1024
+        {
+            return Err("Approval preview exceeds 512 KiB; submit a smaller proposal".into());
+        }
+        let decision = tokio::select! {
+            biased;
+            _ = wait_cancelled(&binding.cancelled) => return Err("Change cancelled; no request was sent".into()),
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => return Err("Approval expired; no request was sent".into()),
+            decision = ask(preview) => decision?,
+        };
+        if Instant::now() >= deadline {
+            return Err("Approval expired; no request was sent".into());
+        }
+        match decision {
+            ApprovalDecision::Reject => {
+                return Err("Change denied by the user; no request was sent".into())
+            }
+            ApprovalDecision::Run(Value::Null) => {}
+            ApprovalDecision::Run(_) => {
+                return Err(
+                    "Edited requests require a new proposal and fresh review; no request was sent"
+                        .into(),
+                )
+            }
+        }
+        self.descriptor(binding)?;
+        request.approved_change = true;
+        request.expires = Some(deadline);
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&binding.cancelled) => Err("Change cancelled; a dispatched request cannot be recalled".into()),
+            result = self.fetch(&stored, request, &binding.stamp, Some(binding)) => result,
         }
     }
 
     async fn fetch(
         &self,
         stored: &Stored,
-        definition: &Value,
-        operation: &str,
+        request: NativeRequest,
         expected: &Stamp,
         binding: Option<&ReadBinding>,
     ) -> Result<Value, String> {
-        let reviewed = stored.record.values["reviewed_reads"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == operation));
-        if !reviewed {
-            return Err("Operation has not been explicitly reviewed as non-mutating".into());
-        }
-        let url = route(definition, operation)?;
+        let NativeRequest {
+            method,
+            url,
+            body,
+            approved_change,
+            expires,
+        } = request;
         let secret = stored
             .secret_id
             .as_deref()
@@ -564,37 +720,59 @@ impl Runtime {
         if binding.is_some_and(|lease| lease.cancelled.load(Ordering::Acquire)) {
             return Err("Custom integration read cancelled before dispatch".into());
         }
-        let mut response = client
-            .get(url)
-            .basic_auth(&credentials.username, Some(&credentials.password))
-            .send()
-            .await
-            .map_err(|_| {
-                "API connection failed; check the destination and trusted TLS certificate"
-            })?;
+        if expires.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err("Approval expired before dispatch; no request was sent".into());
+        }
+        let mut builder = client
+            .request(method, url)
+            .basic_auth(&credentials.username, Some(&credentials.password));
+        if let Some(body) = body {
+            builder = builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec());
+        }
+        let dispatched_error = |message: &str| -> String {
+            if approved_change {
+                format!("{message}. Change outcome is uncertain after dispatch. No automatic retry was made; inspect remote state before a new proposal.")
+            } else {
+                message.to_owned()
+            }
+        };
+        let mut response = builder.send().await.map_err(|_| {
+            dispatched_error(
+                "API connection failed; check the destination and trusted TLS certificate",
+            )
+        })?;
         if !response.status().is_success() {
-            return Err(format!("API returned HTTP {}", response.status().as_u16()));
+            return Err(dispatched_error(&format!(
+                "API returned HTTP {}",
+                response.status().as_u16()
+            )));
         }
         const MAX_RESPONSE: usize = 1024 * 1024;
         if response
             .content_length()
             .is_some_and(|n| n > MAX_RESPONSE as u64)
         {
-            return Err("API response exceeds 1 MiB".into());
+            return Err(dispatched_error("API response exceeds 1 MiB"));
         }
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| "API response could not be read")?
+            .map_err(|_| dispatched_error("API response could not be read"))?
         {
             if bytes.len() + chunk.len() > MAX_RESPONSE {
-                return Err("API response exceeds 1 MiB".into());
+                return Err(dispatched_error("API response exceeds 1 MiB"));
             }
             bytes.extend_from_slice(&chunk);
         }
-        let mut result: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "This initial slice requires a JSON API response")?;
+        let mut result: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| dispatched_error("This initial slice requires a JSON API response"))?
+        };
         use base64::{engine::general_purpose::STANDARD, Engine};
         let encoded = Zeroizing::new(
             STANDARD.encode(format!("{}:{}", credentials.username, credentials.password)),
@@ -668,10 +846,14 @@ pub fn import_openapi(text: &str) -> Result<Value, String> {
                     .unwrap_or_default(),
             );
             let body = operation.get("requestBody").cloned().unwrap_or(Value::Null);
-            let reason = if method != "get" {
-                Some("Writes/unknown methods require a later approval slice")
-            } else if !parameters.is_empty() || !body.is_null() {
-                Some("Operation arguments are not supported in this initial slice")
+            let reason = if !["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
+                Some("This HTTP method is not supported")
+            } else if !parameters.is_empty() {
+                Some("Parameterized operations require the later serialization slice")
+            } else if !body.is_null()
+                && (!body["content"]["application/json"].is_object() || has_reference(&body))
+            {
+                Some("Only inline application/json request bodies are supported")
             } else if operation.contains_key("servers")
                 || operation.contains_key("security")
                 || item.contains_key("servers")
@@ -687,7 +869,7 @@ pub fn import_openapi(text: &str) -> Result<Value, String> {
                 "read_only":false,"parameters":parameters,"request_body":body});
             if let Some(reason) = reason {
                 entry["unsupported_reason"] = json!(reason);
-            } else if test_operation.is_none() {
+            } else if test_operation.is_none() && method == "get" && body.is_null() {
                 test_operation = Some(id);
             }
             for key in ["servers", "security"] {
@@ -706,7 +888,7 @@ pub fn import_openapi(text: &str) -> Result<Value, String> {
         .collect::<Vec<_>>();
     let definition = json!({"name":document["info"]["title"],
         "description":document["info"]["description"].as_str().unwrap_or(""),
-        "instructions":"Use only the structured catalog and reviewed native reads. Unsupported operations cannot execute.",
+        "instructions":"Use the structured catalog. Run explicitly reviewed reads; propose other supported operations for exact native user approval. Never retry an uncertain change without a new user request.",
         "servers":servers,"auth":{"type":if basic { "basic" } else { "unsupported" }},
         "fields":[],"operations":operations,"test_operation":test_operation,
         "sources":["Pasted OpenAPI JSON"],"warnings":warnings});
@@ -801,20 +983,26 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
         .as_array()
         .and_then(|a| a.iter().find(|op| op["id"] == id))
         .ok_or("Unknown API operation")?;
-    if operation["method"] != "GET" || operation["read_only"] != true {
-        return Err(
-            "Only explicitly reviewed non-mutating GET operations are executable in this slice"
-                .into(),
-        );
+    if !["GET", "POST", "PUT", "PATCH", "DELETE"]
+        .contains(&operation["method"].as_str().unwrap_or(""))
+    {
+        return Err("Unsupported HTTP method".into());
     }
-    if operation["parameters"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty())
-        || !operation["request_body"].is_null()
+    if (!operation["parameters"].is_null()
+        && operation["parameters"]
+            .as_array()
+            .is_none_or(|a| !a.is_empty()))
         || operation.get("servers").is_some()
         || operation.get("security").is_some()
     {
         return Err("Operation inputs or overrides require later catalog support".into());
+    }
+    let body = &operation["request_body"];
+    if !body.is_null() && (!body["content"]["application/json"].is_object() || has_reference(body))
+    {
+        return Err(
+            "Only inline application/json request bodies are supported in this slice".into(),
+        );
     }
     let path = operation["path"].as_str().ok_or("Invalid operation path")?;
     if !path.starts_with('/')
@@ -833,6 +1021,137 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
         return Err("Operation changes the approved API origin".into());
     }
     Ok(target)
+}
+
+fn has_reference(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key("$ref") || map.values().any(has_reference),
+        Value::Array(values) => values.iter().any(has_reference),
+        _ => false,
+    }
+}
+
+fn operation<'a>(definition: &'a Value, id: &str) -> Result<&'a Value, String> {
+    definition["operations"]
+        .as_array()
+        .and_then(|ops| ops.iter().find(|op| op["id"] == id))
+        .ok_or_else(|| "Unknown API operation".to_string())
+}
+
+fn reviewed_read(stored: &Stored, definition: &Value, id: &str) -> bool {
+    operation(definition, id).is_ok_and(|op| {
+        op["read_only"] == true && ["GET", "POST"].contains(&op["method"].as_str().unwrap_or(""))
+    }) && stored.record.values["reviewed_reads"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|v| v == id))
+}
+
+fn validate_json_input(value: &Value, schema: &Value, depth: usize) -> Result<(), String> {
+    if depth > 16 {
+        return Err("Request body exceeds the supported nesting depth".into());
+    }
+    if schema["enum"]
+        .as_array()
+        .is_some_and(|values| !values.contains(value))
+    {
+        return Err("Request value is not in its documented enum".into());
+    }
+    let valid = match schema["type"].as_str() {
+        Some("object") => value.is_object(),
+        Some("array") => value.is_array(),
+        Some("string") => value.is_string(),
+        Some("boolean") => value.is_boolean(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        Some("null") => value.is_null(),
+        None => true,
+        _ => return Err("Unsupported request-body schema type".into()),
+    };
+    if !valid {
+        return Err("Request body does not match its documented JSON type".into());
+    }
+    if let Some(required) = schema["required"].as_array() {
+        for key in required {
+            if value
+                .get(key.as_str().ok_or("Invalid required property")?)
+                .is_none()
+            {
+                return Err("Request body is missing a required property".into());
+            }
+        }
+    }
+    if let Some(properties) = schema["properties"].as_object() {
+        for (name, child) in properties {
+            if let Some(value) = value.get(name) {
+                validate_json_input(value, child, depth + 1)?;
+            }
+        }
+    }
+    if let Some(values) = value.as_array() {
+        for value in values {
+            validate_json_input(value, &schema["items"], depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_request(
+    definition: &Value,
+    id: &str,
+    arguments: Value,
+) -> Result<NativeRequest, String> {
+    let url = route(definition, id)?;
+    let op = operation(definition, id)?;
+    let args = arguments
+        .as_object()
+        .ok_or("Operation arguments must be a JSON object")?;
+    if args
+        .keys()
+        .any(|key| !["body", "path", "query", "headers"].contains(&key.as_str()))
+    {
+        return Err(
+            "Unknown argument field; approval, URL and method cannot be supplied by the model"
+                .into(),
+        );
+    }
+    for name in ["path", "query", "headers"] {
+        if args
+            .get(name)
+            .is_some_and(|value| value.as_object().is_none_or(|map| !map.is_empty()))
+        {
+            return Err(
+                "Parameterized paths, query and headers require the later serialization slice"
+                    .into(),
+            );
+        }
+    }
+    let body = match args.get("body") {
+        Some(value) => {
+            let media = &op["request_body"]["content"]["application/json"];
+            if !media.is_object() {
+                return Err("Operation does not declare an inline JSON request body".into());
+            }
+            validate_json_input(value, &media["schema"], 0)?;
+            let bytes = serde_json::to_vec(value).map_err(|_| "Invalid JSON body")?;
+            if bytes.len() > 256 * 1024 {
+                return Err("Request exceeds 256 KiB; submit a smaller proposal".into());
+            }
+            Some(Zeroizing::new(bytes))
+        }
+        None if op["request_body"]["required"] == true => {
+            return Err("Operation requires a JSON body".into())
+        }
+        None => None,
+    };
+    let method = reqwest::Method::from_bytes(op["method"].as_str().unwrap_or("").as_bytes())
+        .map_err(|_| "Invalid method")?;
+    Ok(NativeRequest {
+        method,
+        url,
+        body,
+        approved_change: false,
+        expires: None,
+    })
 }
 
 async fn wait_cancelled(flag: &AtomicBool) {
@@ -893,3 +1212,7 @@ fn redact_text(text: &mut String, username: &str, needles: &[&str]) {
 #[cfg(test)]
 #[path = "custom_integrations_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_23_tests.rs"]
+mod issue_23_tests;

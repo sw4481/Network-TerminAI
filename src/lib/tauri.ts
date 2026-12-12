@@ -1285,6 +1285,8 @@ export type ReactEvent =
   | { type: "error"; message: string }
   | { type: "transport_error"; message: string }
   | { type: "continuation_available"; thread_id: string; reason: "step_limit" }
+  | { type: "custom_integration_approval_request"; request: import("./customIntegrations").CustomIntegrationApprovalRequest }
+  | { type: "custom_integration_approval_closed"; request_id: string }
   | {
       type: "iac_approval_request";
       thread_id: string;

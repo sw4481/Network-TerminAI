@@ -1,9 +1,11 @@
 //! IPC adapters and native-owned read dispatch for generated standalone agents.
 use super::{
     ai::{ChatTurn, ReactEvent},
-    chat_cancellation, AppState,
+    chat_cancellation, AppState, ApprovalDecision,
 };
-use crate::custom_integrations::{import_openapi, Record, Runtime};
+use crate::custom_integrations::{
+    import_openapi, ApprovalPreview, Record, Runtime, CHANGE_APPROVAL_PREFIX,
+};
 use parking_lot::Mutex;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -100,6 +102,87 @@ pub fn custom_integrations_set_enabled(
     Ok(record)
 }
 
+#[tauri::command]
+pub fn custom_integrations_resolve(
+    state: State<'_, AppState>,
+    request_id: String,
+    approved: bool,
+) -> Result<(), String> {
+    resolve_change(&state, &request_id, approved)
+}
+
+pub(crate) fn resolve_change(
+    state: &AppState,
+    request_id: &str,
+    approved: bool,
+) -> Result<(), String> {
+    let suffix = request_id
+        .strip_prefix(CHANGE_APPROVAL_PREFIX)
+        .ok_or("Invalid native approval identity")?;
+    uuid::Uuid::parse_str(suffix).map_err(|_| "Invalid native approval identity")?;
+    let sender = state
+        .pending_approvals
+        .lock()
+        .remove(request_id)
+        .ok_or("Approval expired, cancelled or already consumed")?;
+    sender
+        .send(if approved {
+            ApprovalDecision::Run(Value::Null)
+        } else {
+            ApprovalDecision::Reject
+        })
+        .map_err(|_| "Approval is no longer pending".to_string())
+}
+
+type ApprovalSenders =
+    Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<ApprovalDecision>>>>;
+
+struct PendingChange {
+    id: String,
+    senders: ApprovalSenders,
+    events: tauri::ipc::Channel<ReactEvent>,
+}
+impl Drop for PendingChange {
+    fn drop(&mut self) {
+        self.senders.lock().remove(&self.id);
+        let _ = self
+            .events
+            .send(ReactEvent::CustomIntegrationApprovalClosed {
+                request_id: self.id.clone(),
+            });
+    }
+}
+
+pub(crate) async fn wait_for_change(
+    state: &AppState,
+    request: ApprovalPreview,
+    on_event: tauri::ipc::Channel<ReactEvent>,
+) -> Result<ApprovalDecision, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let id = request.request_id.clone();
+    {
+        use std::collections::hash_map::Entry;
+        match state.pending_approvals.lock().entry(id.clone()) {
+            Entry::Occupied(_) => return Err("Native approval identity collision".into()),
+            Entry::Vacant(entry) => {
+                entry.insert(sender);
+            }
+        }
+    }
+    // Drop removes pending authority on expiry, cancellation, callback failure or unwind.
+    let _pending = PendingChange {
+        id,
+        senders: state.pending_approvals.clone(),
+        events: on_event.clone(),
+    };
+    on_event
+        .send(ReactEvent::CustomIntegrationApprovalRequest { request })
+        .map_err(|_| "Approval view closed; no change was dispatched")?;
+    receiver
+        .await
+        .map_err(|_| "Approval was cancelled; no change was dispatched".into())
+}
+
 #[derive(Default)]
 struct Capture {
     requests: Vec<Value>,
@@ -170,7 +253,10 @@ pub(crate) async fn run(
                         return Ok(());
                     }
                     let kind = event["type"].as_str().unwrap_or("");
-                    if kind == "custom_integration_read_request" {
+                    if matches!(
+                        kind,
+                        "custom_integration_read_request" | "custom_integration_change_request"
+                    ) {
                         captured.lock().requests.push(event.clone());
                         return Ok(());
                     }
@@ -270,10 +356,22 @@ pub(crate) async fn run(
             let operation = pending["operation_id"]
                 .as_str()
                 .ok_or("Missing operation ID")?;
-            let result = match runtime
-                .read(&binding, operation, pending["arguments"].clone())
-                .await
-            {
+            let dispatched = if pending["type"] == "custom_integration_change_request" {
+                runtime
+                    .request_change(
+                        &binding,
+                        operation,
+                        pending["arguments"].clone(),
+                        Duration::from_secs(300),
+                        |request| wait_for_change(state, request, on_event.clone()),
+                    )
+                    .await
+            } else {
+                runtime
+                    .read(&binding, operation, pending["arguments"].clone())
+                    .await
+            };
+            let result = match dispatched {
                 Ok(value) => value,
                 Err(error) => json!({"ok":false,"error":error}),
             };

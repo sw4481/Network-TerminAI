@@ -1,0 +1,22 @@
+.custom-integration-approval .iac-approval-context {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.custom-integration-approval-preview {
+  max-height: 36vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font: 12px/1.5 var(--font-mono, monospace);
+}
+
+.custom-integration-approval :focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}

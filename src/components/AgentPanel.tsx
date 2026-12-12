@@ -48,6 +48,8 @@ import { IaCApprovalModal, type IaCApprovalRequest } from "./IaCApprovalModal";
 import { ZabbixApprovalModal, type ZabbixApprovalRequest } from "./ZabbixApprovalModal";
 import { WorkflowsApprovalModal, type WorkflowsApprovalRequest } from "./WorkflowsApprovalModal";
 import { TerminalFixApprovalModal } from "./TerminalFixApprovalModal";
+import { CustomIntegrationApprovalModal } from "./CustomIntegrationApprovalModal";
+import { customIntegrationsResolve, type CustomIntegrationApprovalRequest } from "../lib/customIntegrations";
 import { useDiagramStore } from "../state/diagramStore";
 import { CodeBlock } from "./CodeBlock";
 import { ChatHistoryBrowser } from "./ChatHistoryBrowser";
@@ -153,8 +155,8 @@ const PREPACKAGED_AGENT_IDS = new Set<string>([
 // Approval slots belong to conversations, not whichever conversation is visible now.
 function useApprovalBucket<T extends { bucketKey: string }>(key: string | null) {
   const [requests, setRequests] = useState<Record<string, T>>({});
-  return [key ? requests[key] ?? null : null, (value: T | null) => {
-    const owner = value?.bucketKey ?? key;
+  return [key ? requests[key] ?? null : null, (value: T | null, ownerKey?: string) => {
+    const owner = value?.bucketKey ?? ownerKey ?? key;
     if (!owner) return;
     setRequests(current => {
       const next = { ...current };
@@ -169,6 +171,7 @@ type ReactCodeTurn = {
   attention: AttentionRun;
   execution?: "ordinary" | "custom-read" | "unsupported";
   acceptingContinuation?: boolean;
+  customApprovalRequestId?: string;
   continuationAttempt?: boolean;
   cancelling?: boolean;
   toolCallId?: string;
@@ -294,6 +297,14 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     streamOutput: boolean;
     edited: boolean;
     turn?: ReactCodeTurn;
+  }>(bucketKey);
+
+  const [customApproval, setCustomApproval] = useApprovalBucket<{
+    request: CustomIntegrationApprovalRequest;
+    bucketKey: string;
+    turn: ReactCodeTurn;
+    resolving: boolean;
+    error?: string;
   }>(bucketKey);
 
   // Which assistant message's Sources drawer is currently open.
@@ -574,6 +585,28 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       handleReactCodeEvent({ type: "error", message: event.message }, keyForTurn, streamOutput, turn, invocation, true);
       return;
     }
+    if (event.type === "custom_integration_approval_closed") {
+      if (!turn || turn.customApprovalRequestId !== event.request_id) return;
+      setCustomApproval(null, keyForTurn);
+      turn.customApprovalRequestId = undefined;
+      turn.acceptingContinuation = false;
+      turn.paused = false;
+      turn.attention.progress();
+      setStreaming(keyForTurn, true);
+      return;
+    }
+    // Custom approvals resume the original stream, not a new invocation. Clear
+    // its owned gate before handling progress (which may immediately gate again).
+    if (turn?.customApprovalRequestId && (
+      (turn.acceptingContinuation && ["token", "thought_start", "tool_call", "tool_result", "custom_integration_approval_request"].includes(event.type)) ||
+      event.type === "final" || (event.type === "error" && !transportError)
+    )) {
+      setCustomApproval(null, keyForTurn);
+      turn.customApprovalRequestId = undefined;
+      turn.acceptingContinuation = false;
+      turn.paused = false;
+      turn.attention.progress();
+    }
     if (turn?.acceptingContinuation && ["token", "thought_start", "tool_call", "tool_result", "terminal_control_started", "terminal_investigation_plan", "terminal_command_start", "terminal_command_result", "final", "iac_approval_request", "terminal_fix_approval_request", "continuation_available"].includes(event.type)) {
       turn.acceptingContinuation = false;
       turn.paused = false;
@@ -631,6 +664,13 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         else next.push(value);
         return next;
       });
+    } else if (event.type === "custom_integration_approval_request") {
+      if (!turn || turn.execution !== "custom-read") return;
+      turn.customApprovalRequestId = event.request.request_id;
+      turn.paused = true;
+      turn.attention.needsInput("approval_required", event.request.request_id);
+      setCustomApproval({ request: event.request, bucketKey: keyForTurn, turn, resolving: false });
+      void saveCanvasStatus(turn, "awaiting_approval");
     } else if (event.type === "terminal_fix_approval_request") {
       if (turn) { turn.continuationAttempt = false; turn.paused = true; turn.attention.needsInput("approval_required", `${turn.attention.runId}:${invocation}:${event.type}`); }
       void saveCanvasStatus(turn, "awaiting_approval");
@@ -778,6 +818,31 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       }
       if (turn) { turn.continuationAttempt = false; turn.paused = true; turn.attention.needsInput("approval_required", `${turn.attention.runId}:${invocation}:${event.type}`); }
       void saveCanvasStatus(turn, "awaiting_approval");
+    }
+  };
+
+  const handleCustomIntegrationDecision = async (approved: boolean) => {
+    const pending = customApproval;
+    if (!pending || pending.resolving || pending.turn.settled || pending.turn.cancelling) return;
+    const { turn, request, bucketKey: owner } = pending;
+    if (turn.customApprovalRequestId !== request.request_id || turn.acceptingContinuation) return;
+    turn.acceptingContinuation = true;
+    setCustomApproval({ ...pending, resolving: true, error: undefined });
+    const ownsRequest = () => reactCodeTurns.current[owner] === turn && !turn.settled && turn.customApprovalRequestId === request.request_id;
+    try {
+      await customIntegrationsResolve(request.request_id, approved);
+      if (!ownsRequest()) return;
+      setCustomApproval(null, owner);
+      turn.customApprovalRequestId = undefined;
+      turn.acceptingContinuation = false;
+      turn.paused = false;
+      turn.attention.progress();
+      setStreaming(owner, true);
+    } catch (cause) {
+      if (!ownsRequest()) return;
+      turn.acceptingContinuation = false;
+      setCustomApproval({ ...pending, resolving: false,
+        error: `Decision was not acknowledged: ${cause instanceof Error ? cause.message : String(cause)}. Retry if still pending, or stop this run and request a new proposal.` });
     }
   };
 
@@ -1414,6 +1479,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         void saveCanvasStatus(turn, "cancelled");
       }
       setIacApproval(null); setZabbixApproval(null); setWorkflowsApproval(null); setTerminalFixApproval(null);
+      setCustomApproval(null, bucketKey);
+      turn.customApprovalRequestId = undefined;
       setContinuationByBucket(current => { const next = { ...current }; delete next[bucketKey]; return next; });
       setStreaming(bucketKey, false);
     } catch (err) {
@@ -1504,6 +1571,16 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         {isOpen ? "›" : "‹"}
       </button>}
 
+      {customApproval && isOpen && (
+        <CustomIntegrationApprovalModal
+          key={customApproval.request.request_id}
+          request={customApproval.request}
+          resolving={customApproval.resolving}
+          error={customApproval.error}
+          onDecision={handleCustomIntegrationDecision}
+          returnFocusRef={canvasMode ? canvasHeadingRef : agentToggleRef}
+        />
+      )}
       {/* IaC Phase 2 — approval gate for agent-initiated terraform/ansible applies. */}
       <ZabbixApprovalModal request={zabbixApproval?.request ?? null} onApprove={() => handleZabbixDecision("approve")} onDeny={() => handleZabbixDecision("deny")} />
       {workflowsApproval && (

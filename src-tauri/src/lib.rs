@@ -832,6 +832,7 @@ pub fn run() {
             commands::custom_integrations::custom_integrations_test,
             commands::custom_integrations::custom_integrations_activate,
             commands::custom_integrations::custom_integrations_set_enabled,
+            commands::custom_integrations::custom_integrations_resolve,
             commands::agents_list,
             commands::agents_get,
             commands::agents_create,

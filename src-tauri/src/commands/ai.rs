@@ -427,6 +427,12 @@ pub async fn ai_analyze_error(
 #[derive(Debug, serde::Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReactEvent {
+    CustomIntegrationApprovalRequest {
+        request: crate::custom_integrations::ApprovalPreview,
+    },
+    CustomIntegrationApprovalClosed {
+        request_id: String,
+    },
     Canvas {
         version: u64,
         workspace_id: String,

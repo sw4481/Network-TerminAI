@@ -36,7 +36,9 @@ export default function CustomIntegrationsSettingsTab() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const testOperations = definition?.operations.filter(operation =>
-    operation.method === 'GET' && !operation.unsupported_reason && reviewed.includes(operation.id)) ?? [];
+    ['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason && reviewed.includes(operation.id) &&
+    !operation.parameters?.length && !(operation.request_body && typeof operation.request_body === 'object' &&
+      'required' in operation.request_body && operation.request_body.required === true)) ?? [];
   const testOperation = testOperations.find(operation => operation.id === definition?.test_operation)?.id ?? null;
 
   useEffect(() => {
@@ -131,7 +133,8 @@ export default function CustomIntegrationsSettingsTab() {
         <h2>Custom Integrations</h2>
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
-      <p>Pasted OpenAPI 3 JSON, Basic authentication, and explicitly reviewed static GET reads are supported in this first slice. URL imports, conversational AI, other authentication, writes, and Architect follow in later tickets.</p>
+      <p>Pasted OpenAPI 3 JSON, Basic authentication, and static GET, POST, PUT, PATCH, DELETE operations with JSON bodies are supported. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
+      <p>URL imports, conversational AI, other authentication, parameters, custom headers, form/file uploads, and Architect support follow later.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations
@@ -167,18 +170,20 @@ export default function CustomIntegrationsSettingsTab() {
           <p>Authentication: {definition.auth.type}</p>
           {definition.auth.token_url && <p>Token URL: <code>{definition.auth.token_url}</code></p>}
           <h4>{definition.operations.length} documented operations</h4>
-          <p>Select only operations you have verified cannot change remote state. HTTP GET alone is not proof of read-only behavior.</p>
+          <p>Select only GET/POST operations you have verified cannot change remote state. The HTTP verb alone is not proof of read-only behavior. Leave changes and uncertain operations unchecked so they require approval.</p>
           <ul className="custom-integration-operations" aria-label="Documented operations">
             {definition.operations.map(operation => <li key={operation.id}>
               <code>{operation.method} {operation.path}</code> — {operation.summary || operation.id}
-              {operation.method === 'GET' && !operation.unsupported_reason ? <label className="ise-checkbox-label">
+              {['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason ? <label className="ise-checkbox-label">
                 <input type="checkbox" disabled={busy} checked={reviewed.includes(operation.id)} onChange={event => {
                   const next = event.target.checked ? [...reviewed, operation.id] : reviewed.filter(id => id !== operation.id);
                   setReviewed(next);
                   setDefinition({ ...definition, test_operation: next.includes(definition.test_operation ?? '') ? definition.test_operation : null });
                   setDirty(true);
                 }} />I reviewed {operation.method} {operation.path} as non-mutating
-              </label> : <p>{operation.unsupported_reason ?? 'Not executable in this initial read-only slice.'}</p>}
+              </label> : null}
+              <p>{operation.unsupported_reason ?? (['GET', 'POST'].includes(operation.method) && reviewed.includes(operation.id)
+                ? 'Reviewed non-mutating read — no change approval required.' : 'Approval required — review the exact request before execution.')}</p>
             </li>)}
           </ul>
           <h4>Sources</h4>
@@ -189,6 +194,7 @@ export default function CustomIntegrationsSettingsTab() {
         <section className="ise-section" aria-label="Draft connection settings">
           <h3>Connection & credentials</h3>
           <p>Create and unlock an envelope in the app’s Vault view first. Credentials are stored separately; blank fields preserve an existing pair. Saving connection changes disables execution until tested and activated again.</p>
+          <p>Connection tests send no arguments. Operations with parameters or required request bodies cannot be connection tests, even when reviewed as non-mutating. Select a reviewed read that needs neither.</p>
           <fieldset className="custom-integration-fields" disabled={busy}>
             <label>Connection test operation<select aria-label="Connection test operation" value={testOperation ?? ''} onChange={event => {
               setDefinition({ ...definition, test_operation: event.target.value || null }); setDirty(true);
@@ -209,8 +215,8 @@ export default function CustomIntegrationsSettingsTab() {
           </fieldset>
           <div className="ise-actions">
             <button className="ise-btn-secondary" disabled={busy} onClick={() => void save()}>Save draft</button>
-            <button className="ise-btn-secondary" disabled={busy || dirty || !record?.configured} onClick={() => void test()}>Test connection</button>
-            <button className="ise-btn-primary" disabled={busy || dirty || !record?.tested || record.enabled} onClick={() => void activate()}>Activate</button>
+            <button className="ise-btn-secondary" disabled={busy || dirty || !record?.configured || !testOperation} onClick={() => void test()}>Test connection</button>
+            <button className="ise-btn-primary" disabled={busy || dirty || !record?.tested || record.enabled || !testOperation} onClick={() => void activate()}>Activate</button>
             {record?.enabled && <button className="ise-btn-secondary" disabled={busy} onClick={() => void disable()}>Disable integration</button>}
           </div>
           <p>A successful connection test verifies that operation only—not every API in the inventory.</p>
