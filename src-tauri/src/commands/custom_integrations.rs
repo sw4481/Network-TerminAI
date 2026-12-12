@@ -1,0 +1,306 @@
+//! IPC adapters and native-owned read dispatch for generated standalone agents.
+use super::{
+    ai::{ChatTurn, ReactEvent},
+    chat_cancellation, AppState,
+};
+use crate::custom_integrations::{import_openapi, Record, Runtime};
+use parking_lot::Mutex;
+use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
+use tauri::{Emitter, State};
+
+pub(crate) fn runtime(state: &AppState) -> Result<Runtime, String> {
+    Runtime::new(state.db.clone(), state.vault.clone())
+}
+
+#[tauri::command]
+pub fn custom_integrations_list(state: State<'_, AppState>) -> Result<Vec<Record>, String> {
+    runtime(&state)?.list()
+}
+
+#[tauri::command]
+pub fn custom_integrations_build(documents: Vec<Value>) -> Result<Value, String> {
+    if documents.len() != 1 || documents[0].get("url").is_some() {
+        return Err("This initial slice imports one pasted OpenAPI 3 JSON document; URL and multi-source imports follow later".into());
+    }
+    let text = documents[0]["text"]
+        .as_str()
+        .ok_or("Paste an OpenAPI JSON document")?;
+    let definition = import_openapi(text)?;
+    let count = definition["operations"].as_array().map_or(0, Vec::len);
+    Ok(
+        json!({"reply": format!("Imported {count} documented operations without model or product API calls. Review supported reads before activation."),
+        "definition": definition, "questions": []}),
+    )
+}
+
+#[tauri::command]
+pub fn custom_integrations_save(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    definition: Value,
+) -> Result<Record, String> {
+    runtime(&state)?.save(id, definition)
+}
+
+#[tauri::command]
+pub fn custom_integrations_configure(
+    state: State<'_, AppState>,
+    id: String,
+    values: Value,
+    credentials: Value,
+) -> Result<Record, String> {
+    runtime(&state)?.configure(&id, values, credentials)
+}
+
+#[tauri::command]
+pub async fn custom_integrations_test(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Value, String> {
+    runtime(&state)?.test_connection(&id).await?;
+    Ok(
+        json!({"ok":true,"message":"Connection succeeded for the reviewed test operation. This does not verify every API in the inventory."}),
+    )
+}
+
+#[tauri::command]
+pub fn custom_integrations_activate(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Record, String> {
+    let record = runtime(&state)?.activate(&id)?;
+    if app.emit("custom-integrations-changed", ()).is_err() {
+        tracing::warn!("Could not notify agent views; refresh the picker");
+    }
+    Ok(record)
+}
+
+#[tauri::command]
+pub fn custom_integrations_set_enabled(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    id: String,
+    enabled: bool,
+    architect_enabled: Option<bool>,
+) -> Result<Record, String> {
+    if architect_enabled == Some(true) {
+        return Err("Architect opt-in is not available in this initial standalone slice".into());
+    }
+    let record = runtime(&state)?.set_enabled(&id, enabled)?;
+    if app.emit("custom-integrations-changed", ()).is_err() {
+        tracing::warn!("Could not notify agent views; refresh the picker");
+    }
+    Ok(record)
+}
+
+#[derive(Default)]
+struct Capture {
+    requests: Vec<Value>,
+    final_seen: bool,
+    failed: bool,
+    invalid: bool,
+    disconnected: bool,
+}
+
+/// No custom-agent request reaches the legacy sandbox or its credential retrieval.
+pub(crate) async fn run(
+    state: &AppState,
+    id: &str,
+    message: String,
+    history: Vec<ChatTurn>,
+    tab_id: &str,
+    run_id: Option<&str>,
+    stream_output: bool,
+    on_event: tauri::ipc::Channel<ReactEvent>,
+) -> Result<(), String> {
+    let tab_id = crate::validation::validate_tab_id(tab_id).map_err(|e| e.to_string())?;
+    let registration =
+        chat_cancellation::Registration::register(state.cancel_flags.clone(), &tab_id, run_id)?;
+    let cancel = registration.flag();
+    let runtime = runtime(state)?;
+    let binding = runtime.bind_with_cancel(id, cancel.clone())?;
+    let descriptor = runtime.descriptor(&binding)?;
+    if message.trim().is_empty()
+        || message.len() > 48_000
+        || history.len() > 10
+        || history.iter().any(|turn| {
+            !["user", "assistant"].contains(&turn.role.as_str()) || turn.content.len() > 48_000
+        })
+    {
+        return Err("Custom-agent message/history exceeds the supported bounds".into());
+    }
+    let thread_id = uuid::Uuid::new_v4().to_string();
+    let budget = state
+        .db
+        .lock()
+        .query_row(
+            "SELECT max_agent_steps FROM ai_config WHERE id = 1",
+            [],
+            |row| row.get::<_, Option<usize>>(0),
+        )
+        .optional()
+        .map_err(|_| "Could not load the agent step budget")?
+        .flatten()
+        .unwrap_or(32)
+        .clamp(1, 32);
+    let mut method = "agent.custom_integration_start";
+    let mut params = json!({"thread_id": thread_id,"integration": descriptor,"message": message,"history": history,"max_steps":budget});
+    let mut seen = HashSet::new();
+    let result: Result<(), String> = async {
+        for _ in 0..=budget {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Custom integration run cancelled".into());
+            }
+            let capture = Arc::new(Mutex::new(Capture::default()));
+            let captured = capture.clone();
+            let channel = on_event.clone();
+            let cancelled = cancel.clone();
+            // Capture proposals only. Finish the RPC before native I/O and resume.
+            let response = tokio::time::timeout(
+                Duration::from_secs(600),
+                state.agent.call_stream_ex(method, params, move |event| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let kind = event["type"].as_str().unwrap_or("");
+                    if kind == "custom_integration_read_request" {
+                        captured.lock().requests.push(event.clone());
+                        return Ok(());
+                    }
+                    let mapped = match kind {
+                        "thought_start" => Some(ReactEvent::ThoughtStart {
+                            thought: event["thought"]
+                                .as_str()
+                                .unwrap_or("Inspecting catalog")
+                                .into(),
+                            step: event["step"].as_i64().unwrap_or(0) as i32,
+                        }),
+                        "tool_call" => Some(ReactEvent::ToolCall {
+                            name: event["name"].as_str().unwrap_or("").into(),
+                            args: event["args"].clone(),
+                            blast_radius: "low".into(),
+                        }),
+                        "tool_result" => Some(ReactEvent::ToolResult {
+                            success: event["success"].as_bool().unwrap_or(false),
+                            result: event["result"].as_str().unwrap_or("").into(),
+                        }),
+                        "token" if stream_output => Some(ReactEvent::Token {
+                            text: event["text"].as_str().unwrap_or("").into(),
+                        }),
+                        "token" => None,
+                        "final" => {
+                            captured.lock().final_seen = true;
+                            Some(ReactEvent::Final {
+                                response: event["response"].as_str().unwrap_or("").into(),
+                            })
+                        }
+                        "error" => {
+                            captured.lock().failed = true;
+                            None
+                        }
+                        "done" => None,
+                        _ => {
+                            captured.lock().invalid = true;
+                            None
+                        }
+                    };
+                    if let Some(event) = mapped {
+                        if channel.send(event).is_err() {
+                            captured.lock().disconnected = true;
+                        }
+                    }
+                    Ok(())
+                }),
+            )
+            .await
+            .map_err(|_| "Custom integration model step timed out")?;
+            response.map_err(|_| {
+                "Custom integration runtime failed; check the configured model/provider and retry"
+            })?;
+            if cancel.load(Ordering::Acquire) {
+                return Err("Custom integration run cancelled".into());
+            }
+            let pending = {
+                let mut captured = capture.lock();
+                if captured.disconnected {
+                    return Err("Agent view closed; no further API requests were sent".into());
+                }
+                if captured.failed
+                    || captured.invalid
+                    || captured.requests.len() > 1
+                    || (captured.final_seen && !captured.requests.is_empty())
+                {
+                    return Err(
+                        "Custom integration runtime returned an invalid or failed read step".into(),
+                    );
+                }
+                if captured.requests.is_empty() {
+                    return if captured.final_seen {
+                        Ok(())
+                    } else {
+                        Err("Agent ended without a final answer".into())
+                    };
+                }
+                captured.requests.pop().unwrap()
+            };
+            let request_id = pending["request_id"]
+                .as_str()
+                .ok_or("Read request has no identity")?;
+            if pending["thread_id"] != thread_id
+                || pending["integration_id"] != id
+                || uuid::Uuid::parse_str(request_id).is_err()
+                || !seen.insert(request_id.to_owned())
+            {
+                return Err(
+                    "Read request does not belong to this native run or was already consumed"
+                        .into(),
+                );
+            }
+            if seen.len() > budget {
+                return Err("Custom integration read budget reached; start a new request".into());
+            }
+            runtime.descriptor(&binding)?;
+            let operation = pending["operation_id"]
+                .as_str()
+                .ok_or("Missing operation ID")?;
+            let result = match runtime
+                .read(&binding, operation, pending["arguments"].clone())
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => json!({"ok":false,"error":error}),
+            };
+            if cancel.load(Ordering::Acquire) {
+                return Err("Custom integration run cancelled".into());
+            }
+            method = "agent.custom_integration_resume";
+            params = json!({"thread_id": thread_id,"request_id": request_id,"result": result});
+        }
+        Err("Custom integration read budget reached; start a new request".into())
+    }
+    .await;
+    // Cleanup is after the streaming RPC, never a reentrant callback.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.agent.call(
+            "agent.custom_integration_cancel",
+            json!({"thread_id":thread_id}),
+        ),
+    )
+    .await;
+    if let Err(message) = &result {
+        if !cancel.load(Ordering::Acquire) {
+            let _ = on_event.send(ReactEvent::Error {
+                message: message.clone(),
+            });
+        }
+    }
+    result
+}

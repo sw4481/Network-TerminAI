@@ -1,0 +1,18 @@
+.custom-integrations-tab { max-width: 850px; min-width: 0; overflow-wrap: anywhere; }
+.custom-integration-fields { border: 0; padding: 0; margin: 0 0 1rem; display: grid; gap: 1rem; min-width: 0; }
+.custom-integration-fields label { display: grid; gap: .5rem; color: var(--text-secondary); }
+.custom-integration-fields input, .custom-integration-fields textarea, .custom-integrations-tab select {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: .6rem; border: 1px solid var(--border-default);
+  border-radius: 4px; background: var(--surface-terminal); color: var(--text-primary); font: inherit;
+}
+.custom-integration-fields textarea { resize: vertical; }
+.custom-integrations-tab :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.custom-integrations-tab h4 { margin: 1.5rem 0 .5rem; }
+.custom-integrations-tab pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.custom-integration-history { padding-left: 1.5rem; }
+.custom-integration-history p { white-space: pre-wrap; margin-top: .35rem; }
+.custom-integration-operations { max-height: 22rem; overflow-y: auto; padding-left: 1.5rem; }
+.custom-integration-operations li { padding-block: .35rem; }
+.custom-integrations-tab .ise-actions { flex-wrap: wrap; gap: .75rem; }
+.custom-integrations-tab .ise-checkbox-label { display: flex; gap: .5rem; margin-block: 1rem; }
+@media (max-width: 600px) { .custom-integrations-tab { padding: 1rem; } }

@@ -1706,6 +1706,15 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
 
         return {"id": req_id, "type": "stream", "method": method, "params": params}
 
+    if method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel"}:
+        from ccie_sidecar.agents.custom_integrations_runtime import validate_request
+
+        try:
+            validate_request(params, resume=method.endswith("_resume"), cancel=method.endswith("_cancel"))
+        except (ValueError, TypeError):
+            return {"id": req_id, "type": "error", "message": "Invalid custom integration request"}
+        return {"id": req_id, "type": "stream", "method": method, "params": params}
+
     if method == "agent.react_resume":
         # Resume an interrupted DeepAgents execution (HITL approval round-trip).
         # Streaming method: run_loop drives it and re-streams the resumed graph's
@@ -2306,6 +2315,26 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
                     err_msg = {"id": req_id, "type": "error", "message": f"{str(e)}\n{err_detail}"}
                     stdout.write(json.dumps(err_msg) + "\n")
                     stdout.flush()
+
+            elif method in {"agent.custom_integration_start", "agent.custom_integration_resume", "agent.custom_integration_cancel"}:
+                import asyncio
+                from ccie_sidecar.agents import custom_integrations_runtime
+
+                def emit_custom_event(event):
+                    stdout.write(json.dumps({"id": req_id, **event}) + "\n")
+                    stdout.flush()
+
+                try:
+                    handler = {
+                        "agent.custom_integration_start": custom_integrations_runtime.start,
+                        "agent.custom_integration_resume": custom_integrations_runtime.resume,
+                        "agent.custom_integration_cancel": custom_integrations_runtime.cancel,
+                    }[method]
+                    asyncio.run(handler(params, emit_custom_event))
+                    emit_custom_event({"type": "done"})
+                except Exception:
+                    # Do not echo descriptor, provider errors or native results.
+                    emit_custom_event({"type": "error", "message": "Custom integration run rejected or failed"})
 
             elif method == "agent.react_resume":
                 # Resume an interrupted DeepAgents execution

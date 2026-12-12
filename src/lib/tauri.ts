@@ -1505,6 +1505,8 @@ export async function agentCodeExecRun(
 export async function agentReactCodeRun(opts: {
   agentId: string;
   message: string;
+  tabId?: string;
+  runId?: string;
   history?: ChatTurn[];
   streamOutput?: boolean;
   terminalAttachment?: import("./terminalAgentAttachment").TerminalAttachment | null;
@@ -1519,6 +1521,8 @@ export async function agentReactCodeRun(opts: {
     history: opts.history ?? [],
     streamOutput: opts.streamOutput ?? false,
     terminalAttachment: opts.terminalAttachment ?? null,
+    ...(opts.tabId ? { tabId: opts.tabId } : {}),
+    ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.canvas ? { canvas: opts.canvas } : {}),
     onEvent: channel,
   });

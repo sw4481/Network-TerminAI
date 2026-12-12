@@ -923,6 +923,11 @@ pub async fn agent_react_run(
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
+    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Err(
+            "Custom integrations require the isolated structured-read execution path".into(),
+        );
+    }
     tracing::info!(agent_id = %agent_id, message_len = message.len(), history_len = history.len(), "agent_react_run starting");
 
     // 1. Load agent definition with attached_tools
@@ -1091,6 +1096,9 @@ pub async fn agent_code_exec_run(
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
+    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Err("Custom integrations cannot execute Python or attached tools".into());
+    }
     tracing::info!(agent_id = %agent_id, message_len = message.len(), history_len = history.len(), "agent_code_exec_run starting");
 
     // 1. Load agent definition with attached_tools
@@ -1284,12 +1292,33 @@ pub async fn agent_react_code_run(
     stream_output: Option<bool>,
     terminal_attachment: Option<crate::terminal_agent::TerminalAttachment>,
     canvas: Option<serde_json::Value>,
+    run_id: Option<String>,
     state: State<'_, AppState>,
     on_event: tauri::ipc::Channel<ReactEvent>,
 ) -> Result<(), String> {
     use crate::agents::Agent;
 
     let history = history.unwrap_or_default();
+    if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        if terminal_attachment.is_some() || canvas.is_some() {
+            return Err(
+                "Custom integration agents do not accept terminal or Canvas capabilities".into(),
+            );
+        }
+        return super::custom_integrations::run(
+            &state,
+            &agent_id,
+            message,
+            history,
+            tab_id
+                .as_deref()
+                .ok_or("A terminal tab is required for the custom-agent run")?,
+            run_id.as_deref(),
+            stream_output.unwrap_or(false),
+            on_event,
+        )
+        .await;
+    }
     tracing::info!(agent_id = %agent_id, message_len = message.len(), history_len = history.len(), "agent_react_code_run starting");
 
     // 1. Load agent definition
@@ -1973,8 +2002,12 @@ pub(crate) async fn _retrieve_vault_secrets(
     let mut result = std::collections::HashMap::new();
 
     for secret in secrets {
-        // Skip canary
-        if secret.label == "__canary__" {
+        // Sharing an envelope must not expose native-only credentials to legacy Python tools.
+        if secret.label == "__canary__"
+            || secret
+                .metadata
+                .contains_key(crate::custom_integrations::VAULT_OWNER_KEY)
+        {
             continue;
         }
 

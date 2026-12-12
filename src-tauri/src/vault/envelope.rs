@@ -377,6 +377,21 @@ impl VaultStore {
         row.ok_or(VaultError::SecretNotFound)
     }
 
+    /// Opaque change token for native authorization; hashes ciphertext, never plaintext.
+    pub(crate) fn secret_version(
+        &self,
+        db: &Connection,
+        secret_id: &str,
+    ) -> Result<String, VaultError> {
+        use sha2::{Digest, Sha256};
+        let key: String = db.query_row(
+            "SELECT keyring_ref FROM vault_secrets WHERE id = ?1",
+            params![secret_id],
+            |row| row.get(0),
+        )?;
+        Ok(format!("{:x}", Sha256::digest(self.keyring.get(&key)?)))
+    }
+
     pub fn read_secret(
         &self,
         db: &Connection,

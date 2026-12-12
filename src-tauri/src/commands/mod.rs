@@ -7,6 +7,7 @@ pub(crate) mod chat_cancellation;
 pub mod cisco_sse;
 pub mod copilot_canvas;
 pub mod courses;
+pub mod custom_integrations;
 pub mod dap;
 pub mod diagrams;
 pub mod drift;
@@ -3170,7 +3171,7 @@ pub async fn agent_chat_stream(
     };
 
     // Resolved agent: mention takes precedence, then tab default, else None (general chat).
-    let resolved_agent = mention_override.or(bound_agent_id);
+    let resolved_agent = require_ordinary_chat_agent(mention_override.or(bound_agent_id))?;
 
     // Validate resolved agent exists if set
     let resolved_agent = match resolved_agent {
@@ -4164,11 +4165,21 @@ pub fn skills_create(
 
 #[tauri::command]
 pub fn agents_list(state: State<'_, AppState>) -> Result<Vec<agents::Agent>, String> {
-    state.agents_loader.load_all().map_err(|e| e.to_string())
+    let mut agents = state.agents_loader.load_all().map_err(|e| e.to_string())?;
+    agents.retain(|agent| !agent.id.starts_with(crate::custom_integrations::ID_PREFIX));
+    agents.extend(custom_integrations::runtime(&state)?.agents()?);
+    Ok(agents)
 }
 
 #[tauri::command]
 pub fn agents_get(state: State<'_, AppState>, id: String) -> Result<agents::Agent, String> {
+    if id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return custom_integrations::runtime(&state)?
+            .agents()?
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .ok_or_else(|| "Custom integration is inactive or not found".to_string());
+    }
     state
         .agents_loader
         .get(&id)
@@ -4217,6 +4228,9 @@ pub fn agents_create(
         .to_lowercase()
         .replace(|c: char| !c.is_alphanumeric() && c != '-' && c != '_', "-");
 
+    if id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Err("This agent ID prefix is reserved for Custom Integrations".into());
+    }
     let model_override = input.model_override.map(|m| (m.provider, m.model));
 
     state
@@ -4244,6 +4258,11 @@ pub fn agents_update(
     id: String,
     input: CreateAgentInput,
 ) -> Result<agents::Agent, String> {
+    if id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Err(
+            "Edit this agent in Custom Integrations, not the filesystem agent editor".into(),
+        );
+    }
     // Validate agent exists (and grab the current definition so we can
     // preserve fields the editor UI doesn't round-trip).
     let existing = state
@@ -4285,6 +4304,9 @@ pub fn agents_update(
 
 #[tauri::command]
 pub fn agents_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        return Err("Disable this agent in Custom Integrations".into());
+    }
     state.agents_loader.delete(&id).map_err(|e| e.to_string())
 }
 
@@ -4389,6 +4411,18 @@ pub fn network_architect_soul_save(
     Ok(NetworkArchitectSoulFile { file_name, content })
 }
 
+pub(crate) fn require_ordinary_chat_agent(
+    agent_id: Option<String>,
+) -> Result<Option<String>, String> {
+    if agent_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with(crate::custom_integrations::ID_PREFIX))
+    {
+        return Err("Custom integrations must use their isolated structured-read path; select General explicitly for ordinary chat".into());
+    }
+    Ok(agent_id)
+}
+
 // --- Per-tab active agent session (agent_sessions table) ---
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -4404,7 +4438,14 @@ pub fn agent_session_get(
     state: State<'_, AppState>,
     tab_id: String,
 ) -> Result<Option<AgentSessionRow>, String> {
-    let validated = validation::validate_tab_id(&tab_id).map_err(|e| e.to_string())?;
+    agent_session_get_native(&state, &tab_id)
+}
+
+pub(crate) fn agent_session_get_native(
+    state: &AppState,
+    tab_id: &str,
+) -> Result<Option<AgentSessionRow>, String> {
+    let validated = validation::validate_tab_id(tab_id).map_err(|e| e.to_string())?;
     let db = state.db.lock();
     let row = db
         .query_row(
@@ -4429,7 +4470,15 @@ pub fn agent_session_set(
     tab_id: String,
     agent_id: String,
 ) -> Result<(), String> {
-    let validated = validation::validate_tab_id(&tab_id).map_err(|e| e.to_string())?;
+    agent_session_set_native(&state, &tab_id, &agent_id)
+}
+
+pub(crate) fn agent_session_set_native(
+    state: &AppState,
+    tab_id: &str,
+    agent_id: &str,
+) -> Result<(), String> {
+    let validated = validation::validate_tab_id(tab_id).map_err(|e| e.to_string())?;
     // Allow special "general" sentinel to clear the binding
     if agent_id == "general" {
         let db = state.db.lock();
@@ -4440,9 +4489,17 @@ pub fn agent_session_set(
         .map_err(|e| e.to_string())?;
         return Ok(());
     }
-    // Validate agent exists
-    if state.agents_loader.get(&agent_id).is_none() {
-        return Err(format!("Agent '{}' not found", agent_id));
+    // Native virtual agents must not be validated against filesystem-only discovery.
+    let exists = if agent_id.starts_with(crate::custom_integrations::ID_PREFIX) {
+        custom_integrations::runtime(state)?
+            .agents()?
+            .iter()
+            .any(|agent| agent.id == agent_id)
+    } else {
+        state.agents_loader.get(agent_id).is_some()
+    };
+    if !exists {
+        return Err(format!("Agent '{}' not found or inactive", agent_id));
     }
     let db = state.db.lock();
     db.execute(

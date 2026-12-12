@@ -57,6 +57,16 @@ impl VaultLock {
         }
     }
 
+    /// Native request bindings expire even after the same envelope is re-unlocked.
+    pub(crate) fn session_id(&self, envelope_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unlocked
+            .get(envelope_id)
+            .filter(|entry| entry.last_activity.elapsed() <= self.idle_timeout)
+            .map(|entry| entry.session_id.clone())
+    }
+
     pub fn unlocked_ids(&self) -> Vec<String> {
         let g = self.inner.lock();
         g.unlocked

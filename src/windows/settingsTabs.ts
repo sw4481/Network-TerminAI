@@ -2,6 +2,7 @@ export const SETTINGS_TABS = [
   { id: "general", label: "General", category: "General" },
   { id: "agentComputers", label: "Agent Computers", category: "AI & Agents" },
   { id: "agents", label: "Agents", category: "AI & Agents" },
+  { id: "customIntegrations", label: "Custom Integrations", category: "AI & Agents" },
   { id: "networkArchitect", label: "Network Architect", category: "AI & Agents" },
   { id: "prompts", label: "Prompts", category: "AI & Agents" },
   { id: "rag", label: "RAG", category: "AI & Agents" },

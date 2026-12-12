@@ -15,6 +15,7 @@ import { ProxmoxSettingsTab } from "../components/settings/ProxmoxSettingsTab";
 import { AgentComputersSettingsTab } from "../components/settings/AgentComputersSettingsTab";
 import StealthwatchSettingsTab from "../components/settings/StealthwatchSettingsTab";
 import IseSettingsTab from "../components/settings/IseSettingsTab";
+import CustomIntegrationsSettingsTab from "../components/settings/CustomIntegrationsSettingsTab";
 import { ApiCatalogUpdateControl } from "../components/settings/ApiCatalogUpdateControl";
 import { AttentionPreference } from "../features/attention/AttentionPreference";
 import { KanbanPreference } from "../features/kanban/KanbanPreference";
@@ -1115,6 +1116,7 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
 
         {activeTab === "stealthwatch" && <StealthwatchSettingsTab />}
         {activeTab === "ise" && <IseSettingsTab />}
+        {activeTab === "customIntegrations" && <CustomIntegrationsSettingsTab />}
         {activeTab === "vendorKeywords" && <VendorKeywordsSettingsTab />}
         {activeTab === "cml" && <CmlSettingsTab />}
         {activeTab === "catalyst_center" && <CatalystCenterSettingsTab />}

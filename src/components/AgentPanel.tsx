@@ -1,5 +1,6 @@
 import { Fragment, useId, useState, useRef, useEffect, FormEvent, KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
+import { listen } from "@tauri-apps/api/event";
 import remarkGfm from "remark-gfm";
 import { useChatStore, chatKey } from "../state/chatStore";
 import { createAttentionRun, type AttentionRun } from "../features/attention/attention";
@@ -166,7 +167,7 @@ function useApprovalBucket<T extends { bucketKey: string }>(key: string | null) 
 
 type ReactCodeTurn = {
   attention: AttentionRun;
-  execution?: "ordinary" | "unsupported";
+  execution?: "ordinary" | "custom-read" | "unsupported";
   acceptingContinuation?: boolean;
   continuationAttempt?: boolean;
   cancelling?: boolean;
@@ -318,11 +319,16 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     }
   }, [streaming, tabId, isOpen, isListening]);
 
-  // Load agents list on first mount + hydrate per-tab binding from DB
+  // Keep detached settings activation/disablement visible in the normal picker.
   useEffect(() => {
-    agentsList()
-      .then((list) => setAgents(list))
-      .catch(() => {});
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const refresh = () => { void agentsList().then(list => { if (!disposed) setAgents(list); }).catch(() => {}); };
+    refresh();
+    void listen("custom-integrations-changed", refresh).then(stop => {
+      if (disposed) stop(); else unlisten = stop;
+    }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
   }, [setAgents]);
 
   useEffect(() => {
@@ -1120,7 +1126,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     const hasAttachedTools =
       selectedAgent && selectedAgent.attachedTools && selectedAgent.attachedTools.length > 0;
     const isCodeExecAgent = selectedAgent?.executionMode === "code";
-    const isReactCodeAgent = selectedAgent?.executionMode === "react-code";
+    const isCustomIntegration = activeAgentForTab.startsWith("custom-integration-");
+    const isReactCodeAgent = isCustomIntegration || selectedAgent?.executionMode === "react-code";
 
     console.log("[AgentPanel] Agent detection:", {
       activeAgentForTab,
@@ -1130,7 +1137,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       executionMode: selectedAgent?.executionMode,
     });
 
-    turn.execution = !isReactCodeAgent && !isCodeExecAgent && !hasAttachedTools ? "ordinary" : "unsupported";
+    turn.execution = isCustomIntegration ? "custom-read"
+      : !isReactCodeAgent && !isCodeExecAgent && !hasAttachedTools ? "ordinary" : "unsupported";
     reactCodeTurns.current[keyForTurn] = turn;
     turn.attention.started();
     try {
@@ -1145,6 +1153,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           history,
           streamOutput: streamOutputForTurn,
           terminalAttachment,
+          ...(isCustomIntegration ? { tabId, runId: turn.attention.runId } : {}),
           ...(turn.canvas ? { canvas: turn.canvas } : {}),
           onEvent: (event) => handleReactCodeEvent(
             event,
@@ -1396,7 +1405,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     try {
       // Before dispatch, local cancellation is definitive. Live ordinary chat
       // requires the backend's acknowledgement of this exact captured run.
-      if (turn.execution === "ordinary") await agentChatCancel(turn.tabId, turn.attention.runId);
+      if (turn.execution === "ordinary" || turn.execution === "custom-read") await agentChatCancel(turn.tabId, turn.attention.runId);
       if (turn) {
         turn.cancelling = false;
         turn.attention.cancelled();

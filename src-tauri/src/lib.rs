@@ -30,6 +30,7 @@ pub mod commands;
 pub mod config;
 pub mod copilot_canvas;
 pub mod courses;
+pub mod custom_integrations;
 pub mod dap;
 pub mod database;
 pub mod db;
@@ -824,6 +825,13 @@ pub fn run() {
             commands::sketchfab_save_config,
             commands::sketchfab_test_connection,
             commands::ai_test_connection,
+            commands::custom_integrations::custom_integrations_list,
+            commands::custom_integrations::custom_integrations_build,
+            commands::custom_integrations::custom_integrations_save,
+            commands::custom_integrations::custom_integrations_configure,
+            commands::custom_integrations::custom_integrations_test,
+            commands::custom_integrations::custom_integrations_activate,
+            commands::custom_integrations::custom_integrations_set_enabled,
             commands::agents_list,
             commands::agents_get,
             commands::agents_create,
