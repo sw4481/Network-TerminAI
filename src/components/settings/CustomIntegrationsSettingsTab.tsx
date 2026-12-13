@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   customIntegrationsActivate, customIntegrationsBuild, customIntegrationsConfigure,
   customIntegrationsList, customIntegrationsSave, customIntegrationsSetEnabled,
-  customIntegrationsImport, customIntegrationsBuilderStatus, customIntegrationsBuilderCancel, customIntegrationsClearCredentials,
+  customIntegrationsImport, customIntegrationsImportPublic, customIntegrationsBuilderStatus, customIntegrationsBuilderCancel, customIntegrationsClearCredentials,
   customIntegrationsTest, type CustomIntegrationDefinition, type CustomIntegrationRecord,
-  type IntegrationDocument, type IntegrationMessage, type CustomIntegrationScalar, type IntegrationBuilderJob, type IntegrationBuildResult, type IntegrationBuilderStatus, type CustomIntegrationOAuth, type CustomIntegrationCa,
+  type IntegrationDocument, type IntegrationNamedDocument, type IntegrationMessage, type CustomIntegrationScalar, type IntegrationBuilderJob, type IntegrationBuildResult, type IntegrationBuilderStatus, type CustomIntegrationOAuth, type CustomIntegrationCa,
 } from '../../lib/customIntegrations';
 import { agentsList } from '../../lib/tauri';
 import { vault, type EnvelopeDto } from '../../lib/vault';
@@ -68,7 +68,7 @@ function credentialRealm(item: CustomIntegrationRecord | null) {
 }
 
 type BuilderOwner = {
-  jobId: string; recordId: string | null; job: IntegrationBuilderJob;
+  jobId: string; recordId: string | null; job: IntegrationBuilderJob; kind?: 'metadata' | 'import';
   cancelRequested?: boolean; polling?: boolean; recordRecovered?: boolean; cancelling?: boolean;
 };
 
@@ -82,7 +82,10 @@ export default function CustomIntegrationsSettingsTab() {
   const [message, setMessage] = useState('');
   const [url, setUrl] = useState('');
   const [docs, setDocs] = useState('');
-  const [uploads, setUploads] = useState<{ name: string; text: string }[]>([]);
+  const [uploads, setUploads] = useState<IntegrationNamedDocument[]>([]);
+  const [sourcesChanged, setSourcesChanged] = useState(false);
+  const [pastedAccepted, setPastedAccepted] = useState(false);
+  const [collectionDocuments, setCollectionDocuments] = useState<IntegrationNamedDocument[] | null>(null);
   const [operationQuery, setOperationQuery] = useState('');
   const [operationPage, setOperationPage] = useState(0);
   const [history, setHistory] = useState<IntegrationMessage[]>([]);
@@ -108,9 +111,11 @@ export default function CustomIntegrationsSettingsTab() {
   const editEpoch = useRef(0);
   const mounted = useRef(true);
   const generating = builderPending(builderJob?.status);
+  const publicImporting = generating && activeJob.current?.kind === 'import';
   const builderProgress = builderJob?.status === 'cleanup_pending'
     ? `Native process cleanup is pending${builderJob.phase === 'cancelling' || builderJob.phase === 'finishing' ? ` (${builderJob.phase})` : ''}. Process termination is not confirmed. ${builderJob.cleanup_error || builderJob.error || 'Status will retry; cancellation remains available.'}`
-    : builderJob?.phase || 'Generating metadata…';
+    : builderJob?.phase === 'collecting_sources' ? 'Collecting public specifications and reference documents…'
+      : builderJob?.phase || 'Working on the saved builder operation…';
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
   const authentication = authenticationStale ? undefined : record?.authentication;
@@ -138,6 +143,14 @@ export default function CustomIntegrationsSettingsTab() {
   const visibleOperations = matchingOperations.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const previewDefinition = definition && { ...definition, fields: definition.fields.map(field => field.secret
     ? { ...field, default: undefined, enum: undefined, schema: undefined } : field) };
+  const sourceInputCount = uploads.length + Number(Boolean(docs.trim()) && !pastedAccepted) + Number(Boolean(url.trim()));
+  const emptySourceReplacement = sourcesChanged && Boolean(record?.builder?.documents.length) && sourceInputCount === 0;
+  const evidenceDocuments = collectionDocuments ?? uploads;
+  const documentEvidence = evidenceDocuments.flatMap(source => source.source_provenance ?? []);
+  const sourceErrors = evidenceDocuments.filter(source => source.source_collection_error);
+  const hasLatestSourceEvidence = collectionDocuments !== null;
+  const sourceEvidence = hasLatestSourceEvidence ? documentEvidence : definition?.source_provenance ?? [];
+  const incompleteSourceCollection = sourceErrors.length > 0 || sourceEvidence.some(item => ['failed', 'blocked', 'limit'].includes(item.status));
 
   useEffect(() => {
     let active = true;
@@ -170,7 +183,7 @@ export default function CustomIntegrationsSettingsTab() {
           applyBuilderJob({ job_id: owner.jobId, status: persisted.builder.status, error: persisted.builder.error, record: persisted }, owner);
           return;
         }
-        if (persisted && activeJob.current === owner) applyBuilderRecord(persisted);
+        if (persisted && activeJob.current === owner) applyBuilderRecord(persisted, true);
       }
       if ((result.status === 'running' || (result.status === 'cleanup_pending' && result.phase !== 'cancelling')) && owner.cancelRequested && !owner.cancelling) {
         result = await customIntegrationsBuilderCancel(owner.jobId);
@@ -236,15 +249,21 @@ export default function CustomIntegrationsSettingsTab() {
     setRecord(accepted);
     return accepted;
   }
+  function restoreSourceSnapshots(documents: IntegrationDocument[] | undefined, preserveInputs = false) {
+    const named = (documents ?? []).filter((source): source is IntegrationNamedDocument => 'name' in source);
+    setUploads(named); setCollectionDocuments(documents ? named : null);
+    setSourcesChanged(current => preserveInputs && !documents?.length ? current : false);
+    if (preserveInputs) setPastedAccepted(named.some(source => source.name === 'Pasted documentation'));
+    else { setDocs(''); setUrl(''); setPastedAccepted(false); }
+  }
   function showRecord(item: CustomIntegrationRecord | null) {
     setRecord(item); setDefinition(item?.draft ?? null); restoreAuthentication(item);
     setEnvelopeId(typeof item?.values.vault_envelope_id === 'string' ? item.values.vault_envelope_id : '');
     setReviewed(Array.isArray(item?.values.reviewed_reads) ? item.values.reviewed_reads : []);
     setValues(item ? fieldValues(item.draft, item) : {}); setCredentials({}); setCredentialNotice('');
     setHistory(item?.builder?.messages ?? []); setQuestions(item?.builder?.questions ?? []);
-    setMessage(''); setDocs(''); setUploads((item?.builder?.documents ?? []).filter((source): source is { name: string; text: string } => 'name' in source));
+    setMessage(''); restoreSourceSnapshots(item?.builder?.documents);
     setOperationQuery(''); setOperationPage(0);
-    setUrl(item?.builder?.documents.find((source): source is { url: string } => 'url' in source)?.url ?? '');
     setError(item?.builder?.error ?? (item?.builder?.status === 'interrupted' ? 'Generation was interrupted. Review the saved conversation and retry.' : null));
     setStatus(''); setDirty(false); setCancellingJob(false);
     const owner = [...jobs.current.values()].reverse().find(candidate => candidate.recordId === (item?.id ?? null) && builderPending(candidate.job.status));
@@ -294,7 +313,7 @@ export default function CustomIntegrationsSettingsTab() {
     if (!files.length) return;
     await perform(async () => {
       if (files.some(file => !/\.(json|ya?ml)$/i.test(file.name))) throw new Error('Choose OpenAPI/Swagger JSON or YAML files (.json, .yaml, .yml).');
-      const existing = [...uploads, ...(docs.trim() ? [{ name: 'Pasted documentation', text: docs }] : [])];
+      const existing = [...uploads, ...(docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs }] : [])];
       validateSources([...existing.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), ...files]);
       const documents = await Promise.all(files.map(file => new Promise<{ name: string; text: string }>((resolve, reject) => {
         const reader = new FileReader();
@@ -304,7 +323,7 @@ export default function CustomIntegrationsSettingsTab() {
         reader.readAsText(file);
       })));
       validateSources([...existing, ...documents].map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
-      setUploads(current => [...current, ...documents]);
+      setUploads(current => [...current, ...documents]); setSourcesChanged(true);
     });
   }
   async function uploadPublicCa(file: File | undefined) {
@@ -332,8 +351,10 @@ export default function CustomIntegrationsSettingsTab() {
       setCaChanges(current => ({ ...current, [origin]: { origin, ca_pem: pem, name: file.name, bytes } })); setDirty(true);
     });
   }
-  function builderDocuments(): IntegrationDocument[] {
-    const structured = [...uploads, ...(docs.trim() ? [{ name: 'Pasted documentation', text: docs }] : [])];
+  function builderDocuments(metadataRevision = false): IntegrationDocument[] {
+    if (emptySourceReplacement) throw new Error('Add at least one replacement source or discard source edits and reuse saved sources. Empty documents means reuse, not deletion.');
+    if (metadataRevision && record?.id && !sourcesChanged) return [];
+    const structured = [...uploads, ...(docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs }] : [])];
     validateSources(structured.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
     return [...(url.trim() ? [{ url: url.trim() }] : []), ...structured];
   }
@@ -350,7 +371,7 @@ export default function CustomIntegrationsSettingsTab() {
     setOauth(current => ({ ...current, [id]: { ...current[id], ...patch, reviewed: false } }));
     clearPendingCredentials(); setDirty(true);
   }
-  function applyBuilderRecord(item: CustomIntegrationRecord) {
+  function applyBuilderRecord(item: CustomIntegrationRecord, preserveSourceInputs = false) {
     item = cacheRecords([item]).find(saved => saved.id === item.id) ?? item;
     setRecord(item); setDefinition(item.draft); restoreAuthentication(item); clearPendingCredentials();
     if (activeJob.current) activeJob.current.recordId = item.id;
@@ -358,8 +379,7 @@ export default function CustomIntegrationsSettingsTab() {
     setReviewed(Array.isArray(item.values.reviewed_reads) ? item.values.reviewed_reads : []);
     if (item.builder) {
       setHistory(item.builder.messages); setQuestions(item.builder.questions);
-      setUploads(item.builder.documents.filter((source): source is { name: string; text: string } => 'name' in source));
-      setDocs('');
+      restoreSourceSnapshots(item.builder.documents, preserveSourceInputs);
     }
     setOperationQuery(''); setOperationPage(0);
   }
@@ -386,41 +406,51 @@ export default function CustomIntegrationsSettingsTab() {
     else cacheRecords(recordCache.current);
     if (!visible) { void refreshRecords().catch(() => {}); return; }
     activeJob.current = null; setCancellingJob(false);
-    if (resultRecord) applyBuilderRecord(resultRecord);
-    if (job.status === 'completed') { setStatus('Metadata generation completed. Review the canonical catalog and connection settings before saving.'); setMessage(''); setDirty(true); }
-    else if (job.status === 'cancelled') setStatus('Generation cancelled; no remote rollback was performed. The installed integration is unchanged.');
-    else setError(job.error ?? job.record?.builder?.error ?? `Generation ${job.status}. Review the saved draft and retry.`);
+    if (resultRecord) applyBuilderRecord(resultRecord, job.status !== 'completed');
+    if (job.status === 'completed') {
+      setStatus(owner.kind === 'import' ? 'Catalog import completed without AI generation. Review native source coverage and the canonical operation inventory before saving.'
+        : owner.kind === 'metadata' ? 'Metadata generation completed. Review the canonical catalog and connection settings before saving.'
+          : 'Builder operation completed. Review the saved draft and source coverage before continuing.');
+      if (owner.kind !== 'import') setMessage(''); setDirty(true);
+    } else if (job.status === 'cancelled') setStatus(`${owner.kind === 'import' ? 'Source import' : 'Generation'} cancelled; no remote rollback was performed. The installed integration is unchanged.`);
+    else setError(job.error ?? job.record?.builder?.error ?? `${owner.kind === 'import' ? 'Source import' : 'Generation'} ${job.status}. Review the saved draft and retry.`);
   }
   function applyImportedDefinition(result: IntegrationBuildResult) {
-    setQuestions(result.questions);
+    setQuestions(result.questions); setCollectionDocuments(null);
     if (result.definition) {
       setDefinition(result.definition); setValues(fieldValues(result.definition)); clearPendingCredentials(); setAuthenticationStale(true); setCaChanges({}); setCaOrigin('');
       setReviewed([]); setDirty(true); setOperationQuery(''); setOperationPage(0);
     }
   }
   async function importCatalog() {
+    if (activeJob.current || busy) return;
+    let documents: IntegrationDocument[];
+    try { documents = builderDocuments(); } catch (cause) { setError(String(cause)); return; }
+    if (documents.some(source => !('name' in source) && 'url' in source)) { await build('import', documents); return; }
     await perform(async () => {
-      const result = await customIntegrationsImport(builderDocuments());
+      const result = await customIntegrationsImport(documents);
       applyImportedDefinition(result);
       setStatus(result.reply || 'Catalog imported. Review coverage before configuring or activating.');
     });
   }
-  async function build() {
+  async function build(kind: 'metadata' | 'import' = 'metadata', suppliedDocuments?: IntegrationDocument[]) {
     if (activeJob.current || busy) return;
     let documents: IntegrationDocument[];
-    try { documents = builderDocuments(); } catch (cause) { setError(String(cause)); return; }
-    if (!message.trim() && !documents.length) return;
+    try { documents = suppliedDocuments ?? builderDocuments(kind === 'metadata'); } catch (cause) { setError(String(cause)); return; }
+    if (kind === 'metadata' && !message.trim() && !documents.length && !record?.builder?.documents.length) return;
+    if (kind === 'import' && !documents.length) { setError('Add a public structured specification URL or document before importing.'); return; }
     const jobId = crypto.randomUUID();
-    const owner: BuilderOwner = { jobId, recordId: record?.id ?? null,
-      job: { job_id: jobId, status: 'running', phase: 'Generating metadata with the configured AI provider…' } };
+    const owner: BuilderOwner = { jobId, recordId: record?.id ?? null, kind,
+      job: { job_id: jobId, status: 'running', phase: kind === 'import' ? 'Collecting public specifications and reference documents…' : 'Generating metadata with the configured AI provider…' } };
     jobs.current.set(jobId, owner);
     activeJob.current = owner;
     setBuilderJob(owner.job);
     setError(null); setStatus(''); setCancellingJob(false);
     const requestMessage = message.trim() || DEFAULT_BUILD_REQUEST;
-    setHistory(items => [...items, { role: 'user', content: requestMessage }]);
+    if (kind === 'metadata') setHistory(items => [...items, { role: 'user', content: requestMessage }]);
     try {
-      const pending = customIntegrationsBuild({ id: record?.id ?? null, jobId: owner.jobId, message: requestMessage, documents, history, current: previewDefinition });
+      const pending = kind === 'import' ? customIntegrationsImportPublic({ id: record?.id ?? null, jobId: owner.jobId, documents })
+        : customIntegrationsBuild({ id: record?.id ?? null, jobId: owner.jobId, message: requestMessage, documents, history, current: previewDefinition });
       void pollBuilderJob(owner);
       const result = await pending;
       if (!mounted.current || jobs.current.get(owner.jobId) !== owner || !builderPending(owner.job.status) || (result.job_id && result.job_id !== owner.jobId)) return;
@@ -436,14 +466,15 @@ export default function CustomIntegrationsSettingsTab() {
         }
         activeJob.current = null; setBuilderJob(owner.job);
         applyImportedDefinition(result);
-        setHistory(items => [...items, { role: 'assistant', content: result.reply }]); setMessage('');
+        if (kind === 'metadata') { setHistory(items => [...items, { role: 'assistant', content: result.reply }]); setMessage(''); }
+        else setStatus(result.reply || 'Catalog imported without AI generation. Review coverage before continuing.');
       }
     } catch (cause) {
       if (!mounted.current || jobs.current.get(owner.jobId) !== owner || !builderPending(owner.job.status)) return;
-      owner.job = { ...owner.job, phase: 'Generation request failed; native work may still be running. Status will retry; you may cancel.' };
+      owner.job = { ...owner.job, phase: `${kind === 'import' ? 'Source import' : 'Generation'} request failed; native work may still be running. Status will retry; you may cancel.` };
       if (activeJob.current === owner) {
         setBuilderJob(owner.job);
-        setError(`Generation request failed: ${String(cause)}. Native work may still be running; check status or cancel. The installed integration is unchanged.`);
+        setError(`${kind === 'import' ? 'Source import' : 'Generation'} request failed: ${String(cause)}. Native work may still be running; check status or cancel. The installed integration is unchanged.`);
       }
     }
   }
@@ -551,9 +582,9 @@ export default function CustomIntegrationsSettingsTab() {
         <h2>Custom Integrations</h2>
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
-      <p>Import OpenAPI and Swagger catalogs from JSON or YAML files and pasted text. Import inventories documented operations; it does not prove every API can execute.</p>
+      <p>Import OpenAPI and Swagger JSON/YAML from public HTTPS specification URLs, uploaded files or pasted text. Native collection can resolve public structured references. Import inventories documented operations; it does not prove every API can execute.</p>
       <p>Native execution supports documented public/None, Basic, API-key header/query, bearer, and OAuth2 client-credentials authentication, plus static GET, POST, PUT, PATCH, DELETE operations with JSON bodies. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
-      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. URL imports, path/server templates, nested parameters, and form/file uploads follow later. Interactive OAuth, mTLS, and custom signing remain unsupported.</p>
+      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Prose/site-link discovery, path/server templates, nested parameters, and form/file uploads follow later. Interactive OAuth, mTLS, and custom signing remain unsupported.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations
@@ -572,8 +603,10 @@ export default function CustomIntegrationsSettingsTab() {
         {questions.length > 0 && <ul aria-label="Questions">{questions.map((question, index) => <li key={index}>{question}</li>)}</ul>}
         <fieldset disabled={busy || generating} className="custom-integration-fields">
           <label>Request or revision<textarea value={message} rows={2} onChange={event => setMessage(event.target.value)} /></label>
-          <label>Documentation URL<input type="url" value={url} onChange={event => setUrl(event.target.value)} aria-describedby="custom-url-limit" /></label>
-          <small id="custom-url-limit">URL import is not enabled yet; upload or paste structured documents below. No URL is fetched by this form.</small>
+          <label>Documentation URL<input type="url" value={url} onChange={event => { setUrl(event.target.value); setSourcesChanged(true); }} aria-describedby="custom-url-limit" /></label>
+          <small id="custom-url-limit">Query-free public HTTPS OpenAPI/Swagger URLs only. Native validation controls public-address, redirect and reference policy; the browser does not fetch these URLs. Authenticated, signed-query, private or login-gated documentation must be exported and uploaded. Product credentials and server trust do not authorize documentation collection; no browser login is used.</small>
+          <small>Metadata-only revisions reuse saved source snapshots. Edit source inputs or explicitly queue the URL again for a new collection; prose/webpage discovery is not supported yet.</small>
+          {url.trim() && !sourcesChanged && <button type="button" className="ise-btn-secondary" onClick={() => setSourcesChanged(true)}>Queue URL for fresh collection</button>}
           <label>Upload API documents<input type="file" multiple accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml" aria-describedby="custom-upload-limits" onChange={event => {
             const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void uploadFiles(files);
           }} /></label>
@@ -584,23 +617,40 @@ export default function CustomIntegrationsSettingsTab() {
               setError('Pasted documentation is limited to 2 MiB of UTF-8 text; the previous source is unchanged. Reduce the document and retry.');
               return;
             }
-            setDocs(text);
+            setDocs(text); setPastedAccepted(false); setSourcesChanged(true);
           }} /></label>
         </fieldset>
         {uploads.length > 0 && <ul className="custom-integration-uploads" aria-label="Uploaded API documents">
           {uploads.map((source, index) => <li key={`${source.name}:${index}`}><span>{source.name}</span>
-            <button type="button" className="ise-btn-secondary" disabled={busy || generating} aria-label={`Remove ${source.name}`} onClick={() => setUploads(current => current.filter((_, position) => position !== index))}>Remove</button>
+            <button type="button" className="ise-btn-secondary" disabled={busy || generating} aria-label={`Remove ${source.name}`} onClick={() => { setUploads(current => current.filter((_, position) => position !== index)); setSourcesChanged(true); }}>Remove</button>
           </li>)}
         </ul>}
+        {emptySourceReplacement && <p>Add at least one replacement source or discard source edits and reuse saved sources. Empty documents means reuse, not deletion; the saved sources are unchanged.</p>}
+        {sourcesChanged && Boolean(record?.builder?.documents.length) && <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => restoreSourceSnapshots(record?.builder?.documents)}>Reuse saved sources</button>}
         <div className="custom-integration-pages">
-          <button type="button" className="ise-btn-secondary" disabled={busy || generating || (!docs.trim() && !uploads.length)} onClick={() => void importCatalog()}>Import catalog</button>
-          <button className="ise-btn-primary" disabled={busy || generating || (!message.trim() && !docs.trim() && !uploads.length)} onClick={() => void build()}>
-            {builderJob?.status === 'cleanup_pending' ? 'Cleanup pending…' : generating ? 'Generating…' : busy ? 'Working…' : definition ? 'Revise draft' : 'Generate draft'}
+          <button type="button" className="ise-btn-secondary" disabled={busy || generating || emptySourceReplacement || sourceInputCount === 0} onClick={() => void importCatalog()}>{publicImporting ? 'Importing…' : 'Import catalog'}</button>
+          <button className="ise-btn-primary" disabled={busy || generating || emptySourceReplacement || (!message.trim() && sourceInputCount === 0 && !record?.builder?.documents.length)} onClick={() => void build()}>
+            {builderJob?.status === 'cleanup_pending' ? 'Cleanup pending…' : generating ? publicImporting ? 'Working…' : 'Generating…' : busy ? 'Working…' : definition ? 'Revise draft' : 'Generate draft'}
           </button>
-          {generating && <button type="button" className="ise-btn-secondary" disabled={cancellingJob} onClick={() => void cancelGeneration()}>{cancellingJob ? 'Cancelling…' : 'Cancel generation'}</button>}
+          {generating && <button type="button" className="ise-btn-secondary" disabled={cancellingJob} onClick={() => void cancelGeneration()}>{cancellingJob ? 'Cancelling…' : publicImporting ? 'Cancel import' : 'Cancel generation'}</button>}
         </div>
         {generating && <p role="status"><span>{builderProgress}</span> You can select another saved integration while this job runs.</p>}
       </section>
+      {(sourceEvidence.length > 0 || sourceErrors.length > 0) && <section className="ise-section" aria-label="Native source evidence">
+        <h3>Source collection evidence</h3>
+        <p>{hasLatestSourceEvidence ? 'Latest persisted source snapshots, not uncollected pending inputs.' : 'Evidence for the current canonical draft.'} References contribute schemas/contracts only; their unrelated root paths are not promoted into primary APIs.</p>
+        {incompleteSourceCollection && <p>Latest source collection is incomplete. The displayed draft and active version may be from an earlier successful import; a failed collection does not imply replacement.</p>}
+        {sourceErrors.map((source, index) => <p key={`${source.name}:${index}`}>{source.source_collection_error}</p>)}
+        <ul className="custom-integration-source-evidence" aria-label="Source collection evidence">{sourceEvidence.map((item, index) => <li key={`${item.source_uri ?? item.original_url ?? item.kind}:${index}`}>
+          <p><strong>{item.kind} — {item.status}</strong>{' '}<code>{item.source_uri ?? item.original_url ?? 'Named source'}</code></p>
+          {item.hash && <p>Snapshot hash: <code>{item.hash}</code></p>}
+          {item.bytes !== undefined && <p>{item.bytes} bytes reported by native collection.</p>}
+          {item.redirects?.length ? <p>Redirects: {item.redirects.join(' → ')}</p> : null}
+          {item.redirect_to && <p>Redirect target: <code>{item.redirect_to}</code></p>}
+          {item.error && <p>Collection diagnostic: {item.error}</p>}
+          <details><summary>Native source metadata</summary><pre>{JSON.stringify(item, null, 2)}</pre></details>
+        </li>)}</ul>
+      </section>}
       {definition && <>
         <section className="ise-section" aria-label="Draft preview">
           <h3>{definition.name}</h3>
@@ -614,6 +664,7 @@ export default function CustomIntegrationsSettingsTab() {
           {definition.coverage ? <p className="custom-integration-coverage">
             <strong>{definition.coverage.complete ? 'Inventory enumeration complete' : 'Incomplete inventory coverage'}</strong>
             {' — '}{definition.coverage.source_count} sources; {definition.coverage.known_operations} known operations; {definition.coverage.unsupported_operations} unsupported operations.
+            {definition.coverage.reference_documents !== undefined && <> {definition.coverage.reference_documents} reference documents (reference scope, not extra primary APIs).</>}
           </p> : <p>Inventory completeness has not been reported for this draft.</p>}
           <p>Inventory completeness is not execution coverage. Unsupported operations stay in the catalog; inspect diagnostics and source evidence before relying on coverage.</p>
           <h4>{definition.operations.length} documented operations</h4>

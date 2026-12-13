@@ -7,12 +7,17 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "custom_integrations_public_sources.rs"]
+pub mod public_sources;
+
 #[derive(Default)]
 pub struct Jobs(Mutex<JobState>);
 #[derive(Default)]
 struct JobState {
     active: HashMap<String, Arc<Job>>,
     early: BTreeMap<String, Instant>,
+    #[cfg(test)]
+    source_environment: Option<public_sources::FixtureNetwork>,
 }
 impl JobState {
     fn prune(&mut self) {
@@ -49,6 +54,7 @@ struct Control {
     terminal: Option<&'static str>,
     pending: Option<Pending>,
     cleanup_error: Option<String>,
+    source_progress: Option<Value>,
 }
 enum Pending {
     Metadata(Snapshot, Value),
@@ -283,7 +289,7 @@ fn publish_cleanup_pending(
 }
 
 fn job_view(rt: &Runtime, id: &str, job: &Job, full: bool) -> Result<Value, String> {
-    let (record_id, finished, status, phase, error) = {
+    let (record_id, finished, status, phase, error, source_progress) = {
         let c = job.control.lock();
         let ending = job.cancelled.load(Ordering::Acquire)
             || c.pending.is_some()
@@ -303,15 +309,21 @@ fn job_view(rt: &Runtime, id: &str, job: &Job, full: bool) -> Result<Value, Stri
                 "cancelling"
             } else if ending {
                 "finishing"
+            } else if c.preparing && c.source_progress.is_some() {
+                "collecting_sources"
             } else if c.preparing {
                 "importing"
             } else {
                 "generating"
             },
             c.cleanup_error.clone(),
+            c.preparing.then(|| c.source_progress.clone()).flatten(),
         )
     };
     let mut view = json!({"job_id":id,"status":status,"phase":phase,"record_id":record_id,"record":null,"cleanup_error":error});
+    if let Some(progress) = source_progress {
+        view["source_progress"] = progress;
+    }
     if record_id.is_none() {
         view.as_object_mut().unwrap().remove("record_id");
     }
@@ -582,6 +594,208 @@ fn placeholder() -> Value {
     json!({"name":"New integration","description":"","instructions":"Use only the complete native catalog; all changes require native approval.","servers":[],"auth":{"type":"unsupported"},"fields":[],"operations":[],"test_operation":null,"sources":[],"warnings":["Supply structured API documentation; import coverage is incomplete"],"coverage":{"complete":false,"source_count":0,"known_operations":0,"unsupported_operations":0}})
 }
 
+/// Source-stage ownership transfers exactly once into the existing CPU import worker.
+struct SourceStage {
+    previous: Option<(Stored, String)>,
+    inputs: Vec<Value>,
+    trusted: Vec<Value>,
+    message: String,
+    runtime: Runtime,
+    jobs: Arc<Jobs>,
+    owner: Arc<Job>,
+    job_id: String,
+}
+impl Drop for SourceStage {
+    fn drop(&mut self) {
+        let Some(previous) = self.previous.take() else {
+            return;
+        };
+        self.owner.cancelled.store(true, Ordering::Release);
+        {
+            let mut c = self.owner.control.lock();
+            c.terminal.get_or_insert("interrupted");
+            c.source_progress = None;
+        }
+        let messages = previous
+            .0
+            .record
+            .builder
+            .as_ref()
+            .and_then(|b| b["messages"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let _ = save_cancelled(
+            &self.runtime,
+            Some(previous),
+            &self.job_id,
+            &self.owner,
+            &self.message,
+            self.inputs.clone(),
+            messages,
+        );
+        self.owner.control.lock().preparing = false;
+        let _ = cleanup(&self.jobs, &self.runtime, &self.job_id, &self.owner);
+    }
+}
+fn claim_sources(
+    rt: &Runtime,
+    id: Option<String>,
+    job_id: &str,
+    message: &str,
+    inputs: &[Value],
+    history: Vec<Value>,
+    owner: Arc<Job>,
+    jobs: Arc<Jobs>,
+) -> Result<SourceStage, String> {
+    if inputs.is_empty()
+        || inputs.len() > 16
+        || inputs
+            .iter()
+            .filter_map(|d| d["text"].as_str())
+            .map(str::len)
+            .sum::<usize>()
+            > 8 * 1024 * 1024
+    {
+        return Err("Structured source input limit exceeded; coverage is incomplete".into());
+    }
+    let mut first: Option<Stored> = None;
+    for _ in 0..4 {
+        let previous = id.as_deref().map(|id| rt.load(id)).transpose()?;
+        if let (Some(base), Some((current, _))) = (&first, &previous) {
+            let older_model_completed = base.record.builder.as_ref().is_some_and(|b| {
+                ["running", "cleanup_pending"]
+                    .iter()
+                    .any(|s| b["status"] == *s)
+            }) && current.generation == base.generation
+                && current.record.revision == base.record.revision + 1
+                && current.record.builder.as_ref().is_some_and(|b| {
+                    b["job_id"]
+                        == base
+                            .record
+                            .builder
+                            .as_ref()
+                            .map(|b| b["job_id"].clone())
+                            .unwrap_or(Value::Null)
+                        && b["generation"]
+                            == base
+                                .record
+                                .builder
+                                .as_ref()
+                                .map(|b| b["generation"].clone())
+                                .unwrap_or(Value::Null)
+                        && b["status"] == "completed"
+                })
+                && source_catalog_digest(&current.record.draft)?
+                    == source_catalog_digest(&base.record.draft)?;
+            if !older_model_completed {
+                return Err("Source request is obsolete; newer source, draft or configuration was preserved".into());
+            }
+        }
+        if first.is_none() {
+            first = previous.as_ref().map(|(s, _)| s.clone());
+        }
+        let builder = previous
+            .as_ref()
+            .and_then(|(s, _)| s.record.builder.clone())
+            .unwrap_or(json!({}));
+        let trusted = builder["documents"].as_array().cloned().unwrap_or_default();
+        let pending = public_sources::pending_with_cache(inputs, &trusted);
+        let mut messages = builder["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| history.clone());
+        if messages.len() > 98
+            || messages.iter().any(|m| {
+                !["user", "assistant"].contains(&m["role"].as_str().unwrap_or(""))
+                    || m["content"].as_str().is_none_or(|s| s.len() > 64 * 1024)
+            })
+            || serde_json::to_vec(&messages)
+                .map_err(|_| "Invalid source conversation")?
+                .len()
+                > 2 * 1024 * 1024
+        {
+            return Err("Source conversation limit exceeded".into());
+        }
+        let mut stage = SourceStage {
+            previous: None,
+            inputs: pending.clone(),
+            trusted,
+            message: message.to_owned(),
+            runtime: rt.clone(),
+            jobs: jobs.clone(),
+            owner: owner.clone(),
+            job_id: job_id.to_owned(),
+        };
+        if owner.cancelled.load(Ordering::Acquire) {
+            save_cancelled(
+                rt,
+                previous,
+                job_id,
+                &owner,
+                message,
+                pending.clone(),
+                messages,
+            )?;
+            cleanup(&jobs, rt, job_id, &owner)?;
+            return Ok(stage);
+        }
+        let (mut stored, old) = previous
+            .as_ref()
+            .map(|(s, old)| (s.clone(), Some(old.clone())))
+            .unwrap_or_else(|| {
+                let mut s = Runtime::empty();
+                s.record.draft = placeholder();
+                (s, None)
+            });
+        messages.push(json!({"role":"user","content":message}));
+        let generation = builder["generation"]
+            .as_u64()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Source generation exhausted")?;
+        stored.record.builder = Some(
+            json!({"messages":messages,"documents":pending,"questions":builder["questions"].as_array().cloned().unwrap_or_default(),"job_id":job_id,"generation":generation,"status":"running","source_phase":"collecting","canonical_documents_digest":builder["canonical_documents_digest"],"canonical_catalog_digest":builder["canonical_catalog_digest"],"source_error":"Public source collection is not yet a complete snapshot."}),
+        );
+        let text = serde_json::to_string(&stored).map_err(|_| "Invalid source reservation")?;
+        let mut db = rt.db.lock();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+            .map_err(|e| e.to_string())?;
+        let mut control = owner.control.lock();
+        if owner.cancelled.load(Ordering::Acquire) {
+            drop(control);
+            drop(tx);
+            drop(db);
+            save_cancelled(
+                rt,
+                previous,
+                job_id,
+                &owner,
+                message,
+                pending.clone(),
+                messages[..messages.len() - 1].to_vec(),
+            )?;
+            cleanup(&jobs, rt, job_id, &owner)?;
+            return Ok(stage);
+        }
+        match rt.write_prepared(&tx, &stored, &text, old.as_deref()) {
+            Ok(()) => {
+                tx.commit().map_err(|e| e.to_string())?;
+                control.record_id = Some(stored.record.id.clone());
+                control.source_progress =
+                    Some(json!({"primary_documents":0,"reference_documents":0,"decoded_bytes":0}));
+                drop(control);
+                drop(db);
+                stage.previous = Some((stored, text));
+                return Ok(stage);
+            }
+            Err(error) if error == "Integration changed; reopen it and retry" => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err("Source reservation changed repeatedly; retry the source request".into())
+}
+
 enum Prepared {
     Ready(Snapshot),
     Cancelled,
@@ -605,12 +819,21 @@ fn save_cancelled(
         (s, None)
     };
     let previous = stored.record.builder.clone().unwrap_or(json!({}));
-    messages.push(json!({"role":"user","content":message}));
-    let generation = previous["generation"]
-        .as_u64()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or("Builder generation exhausted")?;
+    let claimed_turn = previous["job_id"] == job_id && previous["source_phase"] == "collecting";
+    if !claimed_turn {
+        messages.push(json!({"role":"user","content":message}));
+    }
+    let generation = if claimed_turn {
+        previous["generation"]
+            .as_u64()
+            .ok_or("Missing reserved source generation")?
+    } else {
+        previous["generation"]
+            .as_u64()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Builder generation exhausted")?
+    };
     stored.record.builder = Some(
         json!({"job_id":job_id,"generation":generation,"status":"cleanup_pending","messages":messages,"documents":docs,"questions":previous["questions"].as_array().cloned().unwrap_or_default(),"canonical_documents_digest":previous["canonical_documents_digest"],"canonical_catalog_digest":previous["canonical_catalog_digest"],"source_error":previous["source_error"]}),
     );
@@ -644,21 +867,33 @@ fn begin(
     documents: Vec<Value>,
     history: Vec<Value>,
     owner: &Arc<Job>,
+    reserved: Option<(Stored, String)>,
 ) -> Result<Prepared, String> {
     if message.trim().is_empty() || message.len() > 16 * 1024 {
         return Err("Builder message must contain 1–16384 bytes".into());
     }
-    let previous = id.as_deref().map(|id| rt.load(id)).transpose()?;
+    let previous = if let Some(reserved) = reserved {
+        Some(reserved)
+    } else {
+        id.as_deref().map(|id| rt.load(id)).transpose()?
+    };
     let previous_builder = previous
         .as_ref()
         .and_then(|(s, _)| s.record.builder.clone())
         .unwrap_or(json!({}));
+    let claimed_turn =
+        previous_builder["job_id"] == job && previous_builder["source_phase"] == "collecting";
     let supplied_documents = !documents.is_empty();
     let docs = if !supplied_documents {
-        previous_builder["documents"]
+        let saved = previous_builder["documents"]
             .as_array()
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if saved.iter().any(|document| document.get("url").is_some()) {
+            public_sources::pending_documents(&saved)
+        } else {
+            saved
+        }
     } else {
         documents
     };
@@ -676,7 +911,7 @@ fn begin(
         .as_array()
         .cloned()
         .unwrap_or(history);
-    if messages.len() > 98
+    if messages.len() > (if claimed_turn { 99 } else { 98 })
         || serde_json::to_vec(&messages)
             .map_err(|_| "Invalid conversation")?
             .len()
@@ -697,7 +932,7 @@ fn begin(
         .cloned()
         .unwrap_or_default();
     let current=previous.as_ref().map(|(s,_)|json!({"name":s.record.draft["name"],"description":s.record.draft["description"],"instructions":s.record.draft["instructions"],"fields":[],"questions":outstanding_questions}));
-    let mut error = None;
+    let mut error = public_sources::collection_error(&docs);
     let documents_digest = digest(&json!(docs))?;
     let proven = previous.as_ref().is_some_and(|(stored, _)| {
         previous_builder["canonical_documents_digest"] == documents_digest
@@ -720,6 +955,13 @@ fn begin(
             }
         }
     };
+    if canonical["coverage"]["complete"] != true
+        && docs
+            .iter()
+            .any(|d| d.get("source_uri").is_some() || d.get("original_url").is_some())
+    {
+        error.get_or_insert_with(||"Public source/reference snapshot is incomplete; inspect native source diagnostics and explicitly refetch or upload a complete specification.".into());
+    }
     let catalog_name = canonical["name"].clone();
     let catalog_description = canonical["description"].clone();
     let mut fields = source_fields(&canonical);
@@ -745,16 +987,26 @@ fn begin(
     } else {
         (Runtime::empty(), None)
     };
-    stored.record.draft = canonical.clone();
-    stored.record.revision += 1;
-    stored.tested = None;
+    if error.is_none() {
+        stored.record.draft = canonical.clone();
+        stored.record.revision += 1;
+        stored.tested = None;
+    }
     let record_id = stored.record.id.clone();
-    messages.push(json!({"role":"user","content":message}));
-    let job_generation = previous_builder["generation"]
-        .as_u64()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or("Builder generation exhausted")?;
+    if !claimed_turn {
+        messages.push(json!({"role":"user","content":message}));
+    }
+    let job_generation = if claimed_turn {
+        previous_builder["generation"]
+            .as_u64()
+            .ok_or("Missing reserved source generation")?
+    } else {
+        previous_builder["generation"]
+            .as_u64()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Builder generation exhausted")?
+    };
     let canonical_documents_digest = if error.is_none() {
         json!(documents_digest)
     } else {
@@ -786,7 +1038,11 @@ fn begin(
             owner,
             message,
             docs,
-            messages[..messages.len() - 1].to_vec(),
+            if claimed_turn {
+                messages
+            } else {
+                messages[..messages.len() - 1].to_vec()
+            },
         )?;
         return Ok(Prepared::Cancelled);
     }
@@ -1083,6 +1339,15 @@ fn apply(
     Ok(rt.public(&stored))
 }
 
+pub async fn import_public(
+    state: &AppState,
+    id: Option<String>,
+    job_id: Option<String>,
+    documents: Vec<Value>,
+) -> Result<Value, String> {
+    build_inner(state,id,job_id,"Create an agent for all documented REST operations in the supplied specifications; ask for missing details.".into(),documents,vec![],false).await
+}
+
 pub async fn build(
     state: &AppState,
     id: Option<String>,
@@ -1090,6 +1355,18 @@ pub async fn build(
     message: String,
     documents: Vec<Value>,
     history: Vec<Value>,
+) -> Result<Value, String> {
+    build_inner(state, id, job_id, message, documents, history, true).await
+}
+
+async fn build_inner(
+    state: &AppState,
+    id: Option<String>,
+    job_id: Option<String>,
+    message: String,
+    mut documents: Vec<Value>,
+    history: Vec<Value>,
+    generate_model: bool,
 ) -> Result<Value, String> {
     let message = if message.trim().is_empty() && !documents.is_empty() {
         "Create an agent for all documented REST operations in the supplied specifications; ask for missing details.".to_owned()
@@ -1132,29 +1409,109 @@ pub async fn build(
         job: job.clone(),
         runtime: rt.clone(),
     };
+    let mut reserved = None;
+    let mut source_cancelled = false;
+    if !documents.is_empty() {
+        let raw = documents.clone();
+        let claim_input = documents.clone();
+        let claim_rt = rt.clone();
+        let claim_id = id.clone();
+        let claim_job = job_id.clone();
+        let claim_message = message.clone();
+        let claim_history = history.clone();
+        let claim_owner = job.clone();
+        let claim_jobs = state.integration_builder_jobs.clone();
+        let claimed = tokio::task::spawn_blocking(move || {
+            let result = claim_sources(
+                &claim_rt,
+                claim_id,
+                &claim_job,
+                &claim_message,
+                &claim_input,
+                claim_history,
+                claim_owner.clone(),
+                claim_jobs.clone(),
+            );
+            if result.is_err() {
+                claim_owner.control.lock().preparing = false;
+                if claim_owner.cancelled.load(Ordering::Acquire) {
+                    let _ = cleanup(&claim_jobs, &claim_rt, &claim_job, &claim_owner);
+                }
+            }
+            result
+        })
+        .await;
+        let mut stage = match claimed {
+            Ok(Ok(stage)) => stage,
+            other => {
+                let error = match other {
+                    Ok(Err(error)) => error,
+                    _ => "Source reservation worker stopped".into(),
+                };
+                {
+                    let mut c = job.control.lock();
+                    c.preparing = false;
+                    c.request_finished = true;
+                    c.pending = Some(Pending::Failure(error.clone()));
+                }
+                cleanup(&state.integration_builder_jobs, &rt, &job_id, &job)?;
+                return Err(error);
+            }
+        };
+        if stage.previous.is_none() {
+            source_cancelled = true;
+        } else {
+            let progress_owner = job.clone();
+            let progress: public_sources::Progress = Arc::new(move |value| {
+                progress_owner.control.lock().source_progress = Some(value);
+            });
+            documents = match public_sources::PublicSources::for_controller(
+                &state.integration_builder_jobs,
+            )
+            .collect_with_cache(raw, &job.cancelled, Some(progress), &stage.trusted)
+            .await
+            {
+                Ok(documents) => documents,
+                Err(error) => {
+                    let mut failed = stage.inputs.clone();
+                    for doc in &mut failed {
+                        doc["source_collection_error"] = json!(error);
+                    }
+                    failed
+                }
+            };
+            reserved = stage.previous.take();
+        }
+        job.control.lock().source_progress = None;
+    }
     let begin_rt = rt.clone();
     let begin_job = job_id.clone();
     let begin_owner = job.clone();
     let begin_jobs = state.integration_builder_jobs.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        let result = begin(
-            &begin_rt,
-            id,
-            &begin_job,
-            &message,
-            documents,
-            history,
-            &begin_owner,
-        );
-        if result.is_err() {
-            begin_owner.control.lock().preparing = false;
-        }
-        if begin_owner.cancelled.load(Ordering::Acquire) {
-            let _ = cleanup(&begin_jobs, &begin_rt, &begin_job, &begin_owner);
-        }
-        result
-    })
-    .await;
+    let prepared = if source_cancelled {
+        Ok(Ok(Prepared::Cancelled))
+    } else {
+        tokio::task::spawn_blocking(move || {
+            let result = begin(
+                &begin_rt,
+                id,
+                &begin_job,
+                &message,
+                documents,
+                history,
+                &begin_owner,
+                reserved,
+            );
+            if result.is_err() {
+                begin_owner.control.lock().preparing = false;
+            }
+            if begin_owner.cancelled.load(Ordering::Acquire) {
+                let _ = cleanup(&begin_jobs, &begin_rt, &begin_job, &begin_owner);
+            }
+            result
+        })
+        .await
+    };
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
         other => {
@@ -1177,6 +1534,9 @@ pub async fn build(
             Pending::Failure(error.clone())
         } else if job.cancelled.load(Ordering::Acquire) {
             Pending::Failure("Builder cancelled; no model result will be applied".into())
+        } else if !generate_model {
+            let metadata = json!({"name":snapshot.params["catalog_metadata"]["name"],"description":snapshot.params["catalog_metadata"]["description"],"instructions":"Use the complete structured native catalog. Run only explicitly reviewed reads; every other supported request requires exact native approval. Documentation never authorizes execution.","fields":[],"questions":[]});
+            Pending::Metadata(snapshot, metadata)
         } else if let Some(error) = projection_error(&snapshot.params) {
             Pending::Failure(error)
         } else {

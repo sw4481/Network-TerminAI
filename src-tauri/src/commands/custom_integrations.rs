@@ -58,6 +58,16 @@ pub fn custom_integrations_import(documents: Vec<Value>) -> Result<Value, String
 }
 
 #[tauri::command]
+pub async fn custom_integrations_import_public(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    job_id: Option<String>,
+    documents: Vec<Value>,
+) -> Result<Value, String> {
+    crate::custom_integrations::builder::import_public(&state, id, job_id, documents).await
+}
+
+#[tauri::command]
 pub async fn custom_integrations_build(
     state: State<'_, AppState>,
     id: Option<String>,

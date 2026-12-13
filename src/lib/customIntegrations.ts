@@ -43,7 +43,8 @@ export type CustomIntegrationDefinition = {
   };
   fields: CustomIntegrationField[]; operations: CustomIntegrationOperation[];
   test_operation: string | null; sources: string[]; warnings: string[];
-  coverage?: { complete: boolean; source_count: number; known_operations: number; unsupported_operations: number };
+  coverage?: { complete: boolean; source_count: number; known_operations: number; unsupported_operations: number; reference_documents?: number };
+  source_provenance?: IntegrationSourceProvenance[];
 };
 export type CustomIntegrationRecord = {
   id: string; draft: CustomIntegrationDefinition; active: CustomIntegrationDefinition | null;
@@ -53,7 +54,22 @@ export type CustomIntegrationRecord = {
   builder?: { messages: IntegrationMessage[]; documents: IntegrationDocument[]; questions: string[];
     job_id: string; status: IntegrationBuilderStatus; phase?: string | null; cleanup_error?: string | null; error?: string; generation: number };
 };
-export type IntegrationDocument = { name: string; text: string } | { url: string };
+export type IntegrationSourceProvenance = {
+  kind: 'primary' | 'reference'; original_url?: string; source_uri?: string;
+  status: 'requested' | 'loaded' | 'redirect' | 'failed' | 'blocked' | 'limit'; hash?: string;
+  redirects?: string[]; redirect_to?: string; error?: string; bytes?: number;
+  pinned_addresses?: string[]; connected_address?: string; [key: string]: unknown;
+};
+export type IntegrationCachedReference = {
+  source_uri: string; original_url?: string; text: string; hash: string; reference_only: true;
+  contains_openapi?: boolean; source_provenance?: IntegrationSourceProvenance[]; [key: string]: unknown;
+};
+export type IntegrationNamedDocument = {
+  name: string; text: string; source_uri?: string; original_url?: string; hash?: string;
+  reference_documents?: IntegrationCachedReference[]; source_provenance?: IntegrationSourceProvenance[];
+  source_collection_error?: string | null; [key: string]: unknown;
+};
+export type IntegrationDocument = IntegrationNamedDocument | { url: string; [key: string]: unknown };
 export type IntegrationMessage = { role: 'user' | 'assistant'; content: string };
 export type IntegrationBuilderStatus = 'running' | 'cleanup_pending' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'obsolete' | 'unknown';
 export type IntegrationBuilderJob = {
@@ -81,6 +97,8 @@ export const customIntegrationsBuild = (request: IntegrationBuildRequest) =>
   invoke<IntegrationBuildResult>('custom_integrations_build', { ...request });
 export const customIntegrationsImport = (documents: IntegrationDocument[]) =>
   invoke<IntegrationBuildResult>('custom_integrations_import', { documents });
+export const customIntegrationsImportPublic = (request: { id: string | null; jobId: string; documents: IntegrationDocument[] }) =>
+  invoke<IntegrationBuildResult>('custom_integrations_import_public', { ...request });
 export const customIntegrationsBuilderStatus = (jobId: string) =>
   invoke<IntegrationBuilderJob>('custom_integrations_builder_status', { jobId });
 export const customIntegrationsBuilderCancel = (jobId: string) =>

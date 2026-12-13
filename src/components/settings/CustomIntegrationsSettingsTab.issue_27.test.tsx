@@ -73,7 +73,12 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Call it Regional Inventory' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     const args = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];
-    expect(args).toMatchObject({ id: 'builder', message: 'Call it Regional Inventory', documents, history: messages });
+    expect(args).toMatchObject({ id: 'builder', message: 'Call it Regional Inventory', documents: [], history: messages });
+    expect(screen.getByText('api.yaml', { selector: '.custom-integration-uploads span' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Questions' })).toHaveTextContent('Which region label?');
+    expect(args.current.operations).toEqual(definition.operations);
+    expect(args.current.sources).toEqual(definition.sources);
+    expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_import_public')).toBe(false);
     expect(args.jobId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     expect(JSON.stringify(args)).not.toContain('PRIVATE-');
     expect(screen.getByRole('button', { name: 'Cancel generation' })).toBeEnabled();

@@ -17,6 +17,8 @@
 .custom-integration-history p { white-space: pre-wrap; margin-top: .35rem; }
 .custom-integration-operations { max-height: 22rem; overflow-y: auto; padding-left: 1.5rem; }
 .custom-integration-operations li { padding-block: .35rem; }
+.custom-integration-source-evidence { max-height: 24rem; overflow-y: auto; padding-left: 1.5rem; }
+.custom-integration-source-evidence li { padding-block: .35rem; }
 .custom-integration-search { display: grid; gap: .5rem; }
 .custom-integration-search input {
   box-sizing: border-box; width: 100%; min-width: 0; padding: .6rem;

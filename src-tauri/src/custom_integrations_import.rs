@@ -20,20 +20,30 @@ pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
     }
     let total = documents
         .iter()
+        .chain(
+            documents
+                .iter()
+                .flat_map(|d| d["reference_documents"].as_array().into_iter().flatten()),
+        )
         .filter_map(|d| d["text"].as_str())
         .try_fold(0usize, |n, s| n.checked_add(s.len()))
         .ok_or("Source limit exceeded; coverage is incomplete")?;
     if total > MAX_TOTAL_BYTES {
         return Err("Combined sources exceed 8 MiB; coverage is incomplete".into());
     }
+    let resources = resource_index(documents)?;
     let started = Instant::now();
     let mut result: Option<Value> = None;
     let mut failures = Vec::new();
     let mut sources = Vec::new();
     for (index, document) in documents.iter().enumerate() {
-        let source = document["name"]
+        let source = document["source_uri"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .or_else(|| {
+                document["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+            })
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Source {}", index + 1));
         sources.push(source.clone());
@@ -42,7 +52,12 @@ pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
         } else if document.get("url").is_some() {
             Err("URL fetching is not supported in this slice; coverage is incomplete".into())
         } else if let Some(text) = document["text"].as_str() {
-            import(text, &source)
+            import_context(
+                text,
+                document["source_uri"].as_str().unwrap_or(&source),
+                document["source_uri"].as_str(),
+                &resources,
+            )
         } else {
             Err("Missing structured document text; coverage is incomplete".into())
         };
@@ -84,6 +99,33 @@ pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
         .as_array_mut()
         .unwrap()
         .extend(failures.into_iter().map(Value::String));
+    for error in documents
+        .iter()
+        .filter_map(|d| d["source_collection_error"].as_str())
+    {
+        result["coverage"]["complete"] = json!(false);
+        result["warnings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(error));
+    }
+    if documents
+        .iter()
+        .any(|d| d.get("source_provenance").is_some() || d.get("reference_documents").is_some())
+    {
+        result["source_provenance"] = json!(documents
+            .iter()
+            .flat_map(|d| d["source_provenance"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned())
+            .collect::<Vec<_>>());
+        result["coverage"]["reference_documents"] = json!(documents
+            .iter()
+            .flat_map(|d| d["reference_documents"].as_array().into_iter().flatten())
+            .count());
+    }
     reconcile(&mut result)?;
     finish(&mut result)?;
     validate_definition(&result)?;
@@ -187,13 +229,14 @@ fn escape(text: &str) -> String {
     text.replace('~', "~0").replace('/', "~1")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SpecObject {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum SpecObject {
     PathItem,
     Operation,
     Schema,
     Parameter,
     RequestBody,
+    Responses,
     Response,
     Media,
     Header,
@@ -204,8 +247,8 @@ enum SpecObject {
     Encoding,
 }
 
-#[derive(Clone, Copy)]
-enum Position {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Position {
     Object(SpecObject),
     Map(SpecObject),
     Array(SpecObject),
@@ -223,7 +266,16 @@ fn child_position(object: SpecObject, key: &str) -> Position {
         (PathItem, method) if METHODS.contains(&method) => Object(Operation),
         (PathItem | Operation, "parameters") => Array(Parameter),
         (Operation, "requestBody") => Object(RequestBody),
-        (Operation, "responses") => Map(Response),
+        (Operation, "responses") => Object(Responses),
+        (Responses, status)
+            if status == "default"
+                || matches!(
+                    status.as_bytes(),
+                    [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9'] | [b'1'..=b'5', b'X', b'X']
+                ) =>
+        {
+            Object(Response)
+        }
         (Operation, "callbacks") => Map(Callback),
         (Callback, _) => Object(PathItem),
         (Parameter | Header | Response | Media, "schema") => Object(Schema),
@@ -285,21 +337,365 @@ pub(super) fn has_body_reference(value: &Value) -> bool {
     contract_has_reference(value, Position::Object(SpecObject::RequestBody))
 }
 
+pub(super) struct ReferenceTarget {
+    pub reference: String,
+    pub position: Position,
+}
+
+/// Discovery uses the exact same spec-position grammar as canonical resolution.
+pub(super) fn reference_targets(
+    document: &Value,
+    target: Option<(&str, Position)>,
+) -> Result<Vec<ReferenceTarget>, String> {
+    fn walk(
+        doc: &Value,
+        value: &Value,
+        position: Position,
+        depth: usize,
+        nodes: &mut usize,
+        seen: &mut HashSet<(String, Position)>,
+        out: &mut Vec<ReferenceTarget>,
+    ) -> Result<(), String> {
+        *nodes += 1;
+        if depth > 32 || *nodes > 100_000 {
+            return Err(
+                "Reference discovery depth/node limit reached; coverage is incomplete".into(),
+            );
+        }
+        match position {
+            Position::Literal => {}
+            Position::Array(kind) => {
+                if let Some(items) = value.as_array() {
+                    for child in items {
+                        walk(
+                            doc,
+                            child,
+                            Position::Object(kind),
+                            depth + 1,
+                            nodes,
+                            seen,
+                            out,
+                        )?;
+                    }
+                }
+            }
+            Position::Map(kind) => {
+                if let Some(map) = value.as_object() {
+                    for child in map.values() {
+                        walk(
+                            doc,
+                            child,
+                            Position::Object(kind),
+                            depth + 1,
+                            nodes,
+                            seen,
+                            out,
+                        )?;
+                    }
+                }
+            }
+            Position::Object(kind) => {
+                if let Some(map) = value.as_object() {
+                    if kind == SpecObject::Schema
+                        && ["$id", "$anchor", "$dynamicRef", "$dynamicAnchor"]
+                            .iter()
+                            .any(|key| map.contains_key(*key))
+                    {
+                        return Err("Schema identifier/anchor rebasing is unsupported; coverage is incomplete".into());
+                    }
+                    if let Some(reference) = map.get("$ref") {
+                        if matches!(
+                            kind,
+                            SpecObject::Operation
+                                | SpecObject::Responses
+                                | SpecObject::Media
+                                | SpecObject::Encoding
+                        ) {
+                            return Err(
+                                "Unsupported ReferenceObject position; coverage is incomplete"
+                                    .into(),
+                            );
+                        }
+                        let reference = reference
+                            .as_str()
+                            .ok_or("Invalid reference; coverage is incomplete")?;
+                        if let Some(pointer) = reference.strip_prefix('#') {
+                            let pointer = decode_pointer(pointer)?;
+                            if seen.insert((pointer.clone(), position)) {
+                                let target = doc
+                                    .pointer(&pointer)
+                                    .ok_or("Unresolved local reference; coverage is incomplete")?;
+                                walk(doc, target, position, depth + 1, nodes, seen, out)?;
+                            }
+                        } else if !out
+                            .iter()
+                            .any(|edge| edge.reference == reference && edge.position == position)
+                        {
+                            out.push(ReferenceTarget {
+                                reference: reference.to_owned(),
+                                position,
+                            });
+                        }
+                    }
+                    for (key, child) in map.iter().filter(|(k, _)| k.as_str() != "$ref") {
+                        walk(
+                            doc,
+                            child,
+                            child_position(kind, key),
+                            depth + 1,
+                            nodes,
+                            seen,
+                            out,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    let mut nodes = 0;
+    let mut seen = HashSet::new();
+    if let Some((pointer, position)) = target {
+        let node = document
+            .pointer(pointer)
+            .ok_or("Referenced fragment was not found; coverage is incomplete")?;
+        walk(document, node, position, 0, &mut nodes, &mut seen, &mut out)?;
+    } else {
+        for section in ["paths", "webhooks"] {
+            if let Some(items) = document[section].as_object() {
+                for (_, item) in items
+                    .iter()
+                    .filter(|(name, _)| section != "paths" || !name.starts_with("x-"))
+                {
+                    walk(
+                        document,
+                        item,
+                        Position::Object(SpecObject::PathItem),
+                        0,
+                        &mut nodes,
+                        &mut seen,
+                        &mut out,
+                    )?;
+                }
+            }
+        }
+        let schemes = if document["swagger"] == "2.0" {
+            &document["securityDefinitions"]
+        } else {
+            &document["components"]["securitySchemes"]
+        };
+        walk(
+            document,
+            schemes,
+            Position::Map(SpecObject::SecurityScheme),
+            0,
+            &mut nodes,
+            &mut seen,
+            &mut out,
+        )?;
+    }
+    Ok(out)
+}
+
+pub(super) fn reference_location(
+    base: Option<&str>,
+    reference: &str,
+) -> Result<(String, String), String> {
+    if reference.len() > 2048 {
+        return Err("Reference URI exceeds 2048 bytes; coverage is incomplete".into());
+    }
+    let mut uri = if let Some(base) = base {
+        url::Url::parse(base)
+            .map_err(|_| "Invalid source base URI")?
+            .join(reference)
+            .map_err(|_| "Invalid reference URI")?
+    } else {
+        url::Url::parse(reference).map_err(|_|"Relative external references require a public source base URI; export/upload a complete specification")?
+    };
+    let pointer = decode_pointer(uri.fragment().unwrap_or(""))?;
+    uri.set_fragment(None);
+    Ok((uri.to_string(), pointer))
+}
+fn decode_pointer(fragment: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let raw = fragment.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' {
+            let high = raw
+                .get(index + 1)
+                .and_then(|b| (*b as char).to_digit(16))
+                .ok_or("Invalid reference fragment encoding")?;
+            let low = raw
+                .get(index + 2)
+                .and_then(|b| (*b as char).to_digit(16))
+                .ok_or("Invalid reference fragment encoding")?;
+            bytes.push(((high << 4) | low) as u8);
+            index += 3;
+        } else {
+            bytes.push(raw[index]);
+            index += 1;
+        }
+    }
+    let pointer = String::from_utf8(bytes).map_err(|_| "Reference fragment must be UTF-8")?;
+    if !pointer.is_empty() && !pointer.starts_with('/') {
+        return Err("Named reference anchors are unsupported; use JSON Pointer fragments or export a complete specification".into());
+    }
+    if pointer
+        .as_bytes()
+        .windows(2)
+        .any(|p| p[0] == b'~' && ![b'0', b'1'].contains(&p[1]))
+        || pointer.ends_with('~')
+    {
+        return Err("Invalid JSON Pointer escape in reference".into());
+    }
+    Ok(pointer)
+}
+
+struct Resource {
+    document: Value,
+    uri: String,
+    hash: String,
+}
+type Resources = HashMap<String, std::sync::Arc<Resource>>;
+fn resource_index(documents: &[Value]) -> Result<Resources, String> {
+    let mut index = HashMap::new();
+    let mut bytes = 0usize;
+    let mut count = 0;
+    for doc in documents.iter().chain(
+        documents
+            .iter()
+            .flat_map(|d| d["reference_documents"].as_array().into_iter().flatten()),
+    ) {
+        let Some(uri) = doc["source_uri"].as_str() else {
+            continue;
+        };
+        let Some(text) = doc["text"].as_str() else {
+            continue;
+        };
+        bytes += text.len();
+        count += 1;
+        if bytes > MAX_TOTAL_BYTES || count > 32 {
+            return Err("Cached reference resource limit exceeded; coverage is incomplete".into());
+        }
+        let parsed = parse_document_with_limit(text, MAX_SOURCE_BYTES)
+            .map_err(|_| "Cached reference resource is not bounded JSON/YAML")?;
+        let hash = digest(text.as_bytes());
+        if doc.get("hash").is_some_and(|expected| expected != &hash) {
+            return Err("Cached source content hash mismatch; coverage is incomplete".into());
+        }
+        let resource = std::sync::Arc::new(Resource {
+            document: parsed,
+            uri: uri.to_owned(),
+            hash,
+        });
+        for alias in std::iter::once(uri)
+            .chain(doc["original_url"].as_str())
+            .chain(
+                doc["source_provenance"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|event| {
+                        event["original_url"] == doc["original_url"]
+                            && event["kind"]
+                                == if doc["reference_only"] == true {
+                                    "reference"
+                                } else {
+                                    "primary"
+                                }
+                    })
+                    .filter_map(|event| event["source_uri"].as_str()),
+            )
+        {
+            if index
+                .get(alias)
+                .is_some_and(|old: &std::sync::Arc<Resource>| old.hash != resource.hash)
+            {
+                return Err(
+                    "Conflicting cached source content for the same URI; coverage is incomplete"
+                        .into(),
+                );
+            }
+            index.insert(alias.to_owned(), resource.clone());
+        }
+    }
+    Ok(index)
+}
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    document: &'a Value,
+    uri: Option<&'a str>,
+    source: &'a str,
+    hash: &'a str,
+}
+impl Context<'_> {
+    fn evidence(self, pointer: &str) -> Value {
+        json!({"source":self.source,"pointer":pointer,"hash":self.hash,"version":self.document["info"]["version"]})
+    }
+}
+
 struct Resolver<'a> {
     document: &'a Value,
+    resources: &'a Resources,
     started: Instant,
     nodes: usize,
     bytes: usize,
-    pointers: Vec<String>,
+    evidence: Vec<Value>,
     diagnostics: Vec<String>,
 }
 impl Resolver<'_> {
+    fn pointer(
+        &mut self,
+        pointer: &str,
+        current: Context<'_>,
+        stack: &mut Vec<String>,
+        depth: usize,
+        position: Position,
+    ) -> Option<Value> {
+        let key = format!(
+            "{}#{pointer}",
+            current
+                .uri
+                .map(|s| format!("uri:{s}"))
+                .unwrap_or_else(|| format!("upload:{}", current.source))
+        );
+        if stack.contains(&key) {
+            self.diagnostics
+                .push("Cyclic reference; coverage is incomplete".into());
+            return None;
+        }
+        let Some(target) = current.document.pointer(pointer) else {
+            self.diagnostics
+                .push("Unresolved reference fragment; coverage is incomplete".into());
+            return None;
+        };
+        let boolean_schema = position == Position::Object(SpecObject::Schema)
+            && target.is_boolean()
+            && self.document["openapi"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("3.1.") || v.starts_with("3.2."));
+        if !target.is_object() && !boolean_schema {
+            self.diagnostics.push("Invalid reference target: expected an object (boolean schemas require an OpenAPI 3.1+ schema position); coverage is incomplete".into());
+            return None;
+        }
+        let evidence = current.evidence(pointer);
+        if !self.evidence.contains(&evidence) {
+            self.evidence.push(evidence);
+        }
+        stack.push(key);
+        let resolved = self.resolve(target, stack, depth + 1, position, current);
+        stack.pop();
+        Some(resolved)
+    }
     fn resolve(
         &mut self,
         value: &Value,
         stack: &mut Vec<String>,
         depth: usize,
         position: Position,
+        current: Context<'_>,
     ) -> Value {
         self.nodes += 1;
         if let Some(text) = value.as_str() {
@@ -328,6 +724,7 @@ impl Resolver<'_> {
                                 Position::Array(kind) => Position::Object(kind),
                                 _ => Position::Literal,
                             },
+                            current,
                         )
                     })
                     .collect(),
@@ -341,29 +738,18 @@ impl Resolver<'_> {
                 };
                 if let Some(reference) = map.get("$ref").filter(|_| spec_object.is_some()) {
                     let target = reference.as_str().and_then(|reference| {
-                        if matches!(spec_object, Some(SpecObject::Operation | SpecObject::Media | SpecObject::Encoding)) {
+                        if matches!(spec_object, Some(SpecObject::Operation | SpecObject::Responses | SpecObject::Media | SpecObject::Encoding)) {
                             self.diagnostics.push("Unsupported reference position; coverage is incomplete".into()); return None;
                         }
-                        let Some(pointer) = reference.strip_prefix('#').filter(|p| p.is_empty() || p.starts_with('/')) else {
-                            self.diagnostics.push(format!("Unsupported external reference {reference}; no fetch was made; coverage is incomplete")); return None;
-                        };
-                        if stack.iter().any(|p| p == pointer) {
-                            self.diagnostics.push(format!("Cyclic reference {reference}; coverage is incomplete")); return None;
+                        if let Some(fragment)=reference.strip_prefix('#') {
+                            let pointer=match decode_pointer(fragment){Ok(p)=>p,Err(error)=>{self.diagnostics.push(error);return None;}};
+                            self.pointer(&pointer,current,stack,depth,position)
+                        }else{
+                            let (uri,pointer)=match reference_location(current.uri,reference){Ok(target)=>target,Err(error)=>{self.diagnostics.push(format!("{error}; coverage is incomplete"));return None;}};
+                            let Some(resource)=self.resources.get(&uri).cloned() else{self.diagnostics.push("External reference source is unavailable; coverage is incomplete".into());return None;};
+                            let context=Context{document:&resource.document,uri:Some(&resource.uri),source:&resource.uri,hash:&resource.hash};
+                            self.pointer(&pointer,context,stack,depth,position)
                         }
-                        let Some(target) = self.document.pointer(pointer) else {
-                            self.diagnostics.push(format!("Unresolved reference {reference}; coverage is incomplete")); return None;
-                        };
-                        let boolean_schema = spec_object == Some(SpecObject::Schema) && target.is_boolean()
-                            && self.document["openapi"].as_str().is_some_and(|version| version.starts_with("3.1.") || version.starts_with("3.2."));
-                        if !target.is_object() && !boolean_schema {
-                            self.diagnostics.push(format!("Invalid reference target {reference}: expected an object (boolean schemas require an OpenAPI 3.1+ schema position); coverage is incomplete"));
-                            return None;
-                        }
-                        if !self.pointers.iter().any(|p| p == pointer) { self.pointers.push(pointer.to_owned()); }
-                        stack.push(pointer.to_owned());
-                        let resolved = self.resolve(target, stack, depth + 1, position);
-                        stack.pop();
-                        Some(resolved)
                     });
                     if let Some(Value::Bool(boolean)) = target {
                         if map.len() == 1 {
@@ -391,7 +777,7 @@ impl Resolver<'_> {
                         Position::Map(kind) => Position::Object(kind),
                         _ => Position::Literal,
                     };
-                    let resolved = self.resolve(child, stack, depth + 1, child_position);
+                    let resolved = self.resolve(child, stack, depth + 1, child_position, current);
                     if result.get(key).is_some_and(|target| target != &resolved) {
                         self.diagnostics.push(format!(
                             "Conflicting reference sibling {key}; coverage is incomplete"
@@ -442,6 +828,14 @@ fn parameters(item: &Value, operation: &Value, diagnostics: &mut Vec<String>) ->
 }
 
 pub fn import(text: &str, source: &str) -> Result<Value, String> {
+    import_context(text, source, None, &Resources::new())
+}
+fn import_context(
+    text: &str,
+    source: &str,
+    source_uri: Option<&str>,
+    resources: &Resources,
+) -> Result<Value, String> {
     let started = Instant::now();
     let document: Value = parse_document_with_limit(text, MAX_SOURCE_BYTES)
         .map_err(|error| format!("{}: {}; coverage is incomplete", source, error.message))?;
@@ -464,12 +858,19 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
     };
     let hash = digest(text.as_bytes());
     let version = document["info"]["version"].clone();
+    let context = Context {
+        document: &document,
+        uri: source_uri,
+        source,
+        hash: &hash,
+    };
     let mut resolver = Resolver {
         document: &document,
+        resources,
         started,
         nodes: 0,
         bytes: 0,
-        pointers: vec![],
+        evidence: vec![],
         diagnostics: vec![],
     };
     let schemes = if swagger {
@@ -482,6 +883,7 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
         &mut vec![],
         0,
         Position::Map(SpecObject::SecurityScheme),
+        context,
     );
     let root_diagnostics = std::mem::take(&mut resolver.diagnostics);
     let mut warnings = root_diagnostics.clone();
@@ -492,7 +894,7 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
     for section in ["paths", "webhooks"] {
         if let Some(paths) = document[section].as_object() {
             for (path, item) in paths {
-                if path.starts_with("x-") {
+                if section == "paths" && path.starts_with("x-") {
                     continue;
                 }
                 items.push_back((
@@ -512,20 +914,21 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
         }
     }
     while let Some((path, original_item, pointer, inbound)) = items.pop_front() {
-        resolver.pointers.clear();
+        resolver.evidence.clear();
         resolver.diagnostics.clear();
         let item = resolver.resolve(
             &original_item,
             &mut vec![],
             0,
             Position::Object(SpecObject::PathItem),
+            context,
         );
         if !item.is_object() {
             resolver
                 .diagnostics
                 .push("Invalid path item; coverage is incomplete".into());
         }
-        let pointers = resolver.pointers.clone();
+        let references = resolver.evidence.clone();
         let item_diagnostics = resolver.diagnostics.clone();
         if !item_diagnostics.is_empty() {
             complete = false;
@@ -620,9 +1023,7 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
             let mut evidence = vec![
                 json!({"source":source,"pointer":format!("{pointer}/{method}"),"hash":hash,"version":version}),
             ];
-            evidence.extend(pointers.iter().map(
-                |pointer| json!({"source":source,"pointer":pointer,"hash":hash,"version":version}),
-            ));
+            evidence.extend(references.iter().cloned());
             let entry = json!({"id":id,"documented_id":op["operationId"],"method":method.to_ascii_uppercase(),"path":path,
                 "summary":op["summary"].as_str().unwrap_or(""),"read_only":false,
                 "parameters":parameters,"request_body":request_body,"effective_servers":effective_servers,

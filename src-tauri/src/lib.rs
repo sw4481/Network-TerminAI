@@ -828,6 +828,7 @@ pub fn run() {
             commands::custom_integrations::custom_integrations_list,
             commands::custom_integrations::custom_integrations_build,
             commands::custom_integrations::custom_integrations_import,
+            commands::custom_integrations::custom_integrations_import_public,
             commands::custom_integrations::custom_integrations_builder_status,
             commands::custom_integrations::custom_integrations_builder_cancel,
             commands::custom_integrations::custom_integrations_save,
