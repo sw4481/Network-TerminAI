@@ -27,6 +27,17 @@ const agent: Agent = {
   attachedMcpServers: [], allowedCommands: [], body: '', path: '',
 };
 
+function basicAuthentication(definition: CustomIntegrationDefinition, configured: boolean): NonNullable<CustomIntegrationRecord['authentication']> {
+  return {
+    schemes: [{ id: 'basic', type: 'basic', supported: true, configured, reason: null,
+      fields: [{ name: 'username', label: 'Username' }, { name: 'password', label: 'Password' }] }],
+    operations: definition.operations.map(operation => ({ id: operation.id, selection: 0,
+      alternatives: [{ index: 0, scheme_ids: ['basic'], scopes: {}, supported: true, reason: null }] })),
+    api_origins: ['https://api.example.test'], ca_origins: ['https://api.example.test'], configured,
+    vault_unlocked: true, requires_reentry: false, reentry_reason: null, tls: [],
+  };
+}
+
 beforeEach(() => {
   useAgentsStore.setState({ agents: [], activeAgentByTab: {}, pendingMentionByTab: {} });
   ipc.mockReset();
@@ -46,11 +57,13 @@ it('saves only the reviewed safe subset and its selected connection test through
     if (command === 'custom_integrations_build') return { reply: 'Review every operation.', definition: structuredClone(imported), questions: [] };
     if (command === 'custom_integrations_save') {
       record = { id: agent.id, draft: args.definition as CustomIntegrationDefinition, active: null, values: {},
-        configured: false, tested: false, enabled: false, architect_enabled: false, revision: 1 };
+        configured: false, tested: false, enabled: false, architect_enabled: false, revision: 1,
+        authentication: basicAuthentication(args.definition as CustomIntegrationDefinition, false) };
       return record;
     }
     if (command === 'custom_integrations_configure') {
-      record = { ...record!, values: args.values as Record<string, string | string[]>, configured: true, tested: false };
+      record = { ...record!, values: args.values as CustomIntegrationRecord['values'], configured: true, tested: false,
+        authentication: basicAuthentication(record!.draft, true) };
       return record;
     }
     return null;
@@ -92,8 +105,8 @@ it('saves only the reviewed safe subset and its selected connection test through
     { id: 'reset', read_only: false }, { id: 'list', read_only: true }, { id: 'delete', read_only: false },
   ] });
   expect(ipc).toHaveBeenCalledWith('custom_integrations_configure', {
-    id: agent.id, values: { vault_envelope_id: 'lab-vault', reviewed_reads: ['list'] },
-    credentials: { username: 'synthetic-user', password: 'synthetic-password' },
+    id: agent.id, values: { vault_envelope_id: 'lab-vault', reviewed_reads: ['list'], auth: { selections: { reset: 0, list: 0, delete: 0 }, oauth: {} } },
+    credentials: { schemes: { basic: { username: 'synthetic-user', password: 'synthetic-password' } } },
   });
   expect(reset).not.toBeChecked();
   expect(screen.getByLabelText('Password')).toHaveValue('');
@@ -110,19 +123,22 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
     if (command === 'custom_integrations_build') return { reply: 'Review every operation.', definition: structuredClone(draft), questions: [] };
     if (command === 'custom_integrations_save') {
       record = { id: agent.id, draft: args.definition as CustomIntegrationDefinition, active: null, values: {},
-        configured: false, tested: false, enabled: false, architect_enabled: false, revision: 1 };
+        configured: false, tested: false, enabled: false, architect_enabled: false, revision: 1,
+        authentication: basicAuthentication(args.definition as CustomIntegrationDefinition, false) };
       return record;
     }
     if (command === 'custom_integrations_configure') {
-      record = { ...record!, values: args.values as Record<string, string>, configured: true, tested: false };
+      record = { ...record!, values: args.values as CustomIntegrationRecord['values'], configured: true, tested: false,
+        authentication: basicAuthentication(record!.draft, true) };
       return record;
     }
     if (command === 'custom_integrations_test') {
-      record = { ...record!, tested: true };
-      return { ok: true, message: 'Connection succeeded; this does not verify every operation.' };
+      record = { ...record!, tested: true, test_receipt: 'synthetic-exact-test-receipt' };
+      return { ok: true, revision: record.revision, test_receipt: record.test_receipt, message: 'Connection succeeded; this does not verify every operation.' };
     }
     if (command === 'custom_integrations_activate') {
-      record = { ...record!, active: record!.draft, enabled: true };
+      expect(args).toEqual({ id: agent.id, expectedRevision: record!.revision, testReceipt: record!.test_receipt });
+      record = { ...record!, active: record!.draft, active_revision: record!.revision, has_pending_replacement: false, test_receipt: null, enabled: true };
       return record;
     }
     if (command === 'custom_integrations_set_enabled') {
@@ -130,6 +146,7 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
       return record;
     }
     if (command === 'agents_list') return record?.enabled ? [agent] : [];
+    if (command === 'custom_integrations_list_files') return [];
     if (command === 'ai_messages_by_tab_agent') return [];
     if (command === 'agent_react_code_run') return new Promise<void>(resolve => { finishRun = resolve; });
     if (command === 'agent_chat_cancel') { finishRun?.(); return null; }
@@ -144,7 +161,10 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
   await screen.findByRole('heading', { name: 'Lab API' });
   expect(screen.getByText('DELETE /devices/{id}')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Save draft' }));
+  await screen.findByRole('group', { name: 'Credentials for basic' });
   await user.click(screen.getByLabelText('I reviewed GET /devices as non-mutating'));
+  await user.selectOptions(screen.getByLabelText('Connection test operation'), 'list');
   await user.selectOptions(screen.getByLabelText('Vault envelope'), 'lab-vault');
   await user.type(screen.getByLabelText('Username'), 'synthetic-user');
   await user.type(screen.getByLabelText('Password'), 'synthetic-password');
@@ -157,7 +177,7 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
   await waitFor(() => expect(useAgentsStore.getState().agents.some(item => item.id === agent.id)).toBe(true));
   const configure = ipc.mock.calls.find(([command]) => command === 'custom_integrations_configure')!;
   expect(configure[1]).toMatchObject({ id: agent.id, values: { vault_envelope_id: 'lab-vault', reviewed_reads: ['list'] },
-    credentials: { username: 'synthetic-user', password: 'synthetic-password' } });
+    credentials: { schemes: { basic: { username: 'synthetic-user', password: 'synthetic-password' } } } });
   const build = ipc.mock.calls.find(([command]) => command === 'custom_integrations_build')!;
   expect(JSON.stringify(build)).not.toContain('synthetic-password');
   const panel = render(<AgentPanel tabId="issue-22-tab" isOpen onToggle={() => {}} />);

@@ -4,9 +4,10 @@ import { USER_GUIDE_MD } from "./content/userGuide";
 import { QUICK_START_MD } from "./content/quickStart";
 import { SHORTCUTS_MD } from "./content/shortcuts";
 import { ABOUT_MD } from "./content/about";
+import AGENT_BUILDER_MD from "../../../docs/AGENT_BUILDER.md?raw";
 import "./HelpModal.css";
 
-export type HelpSection = "user-guide" | "quick-start" | "shortcuts" | "about";
+export type HelpSection = "user-guide" | "quick-start" | "agent-builder" | "shortcuts" | "about";
 
 interface HelpModalProps {
   /** Initial section to show; switches when prop changes. */
@@ -33,6 +34,12 @@ const SECTIONS: SectionDef[] = [
     label: "Quick Start",
     blurb: "Productive in five minutes.",
     body: QUICK_START_MD,
+  },
+  {
+    id: "agent-builder",
+    label: "Agent Builder",
+    blurb: "Create REST agents, review coverage, and approve exact changes.",
+    body: AGENT_BUILDER_MD,
   },
   {
     id: "shortcuts",
