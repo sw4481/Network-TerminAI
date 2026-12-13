@@ -2149,3 +2149,7 @@ mod issue_28_review_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_31_tests.rs"]
 mod issue_31_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_33_tests.rs"]
+mod issue_33_tests;

@@ -165,6 +165,11 @@ class Provider:
                     payload = json.loads(self.rfile.read(length))
                     with provider.lock:
                         sequence = next(provider.sequence)
+                    messages = payload.get("messages", [])
+                    if messages and messages[-1].get("role") == "user" and "ACCEPTANCE_SLOW" in content(messages[-1]):
+                        with provider.lock:
+                            provider.events.append({"sequence": sequence, "kind": "held"})
+                        time.sleep(5)  # Fixed test-only window, once before this initial choose.
                     message = choose(payload, sequence)
                     with provider.lock:
                         provider.events.append({"sequence": sequence, "stream": bool(payload.get("stream")),
@@ -288,6 +293,53 @@ def self_check(provider: Provider):
     write_message = json.loads(completion(write_parent)["tool_calls"][0]["function"]["arguments"])["message"]
     assert "ACCEPTANCE_WRITE" in write_message, "Delegation changed the explicit fixture task"
     assert public_client._session is None, "Delegated fixture selected an external builtin"
+
+    # HTTP-level hold: the operator observes the existing state endpoint while
+    # the initial completion is pending, never a new control/grant endpoint.
+    state_url = provider.base_url.removesuffix("/v1") + "/__state"
+    def events():
+        with opener.open(state_url, timeout=5) as response:
+            return json.load(response)["events"]
+    prior_sequences = {event.get("sequence") for event in events()}
+    change_schema = {"type": "function", "function": {"name": "propose_custom_api_change", "parameters": {"type": "object", "properties": {"operation_id": {"type": "string"}, "arguments": {"type": "object"}}}}}
+    slow = {**advertised, "tools": [*advertised["tools"], change_schema], "messages": [advertised["messages"][0], {"role": "user", "content": "ACCEPTANCE_SLOW ACCEPTANCE_WRITE"}]}
+    done = threading.Event()
+    outcome = {}
+    started = time.monotonic()
+    def slow_request():
+        try:
+            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(provider.base_url + "/chat/completions", data=json.dumps(slow).encode(), headers={"Content-Type": "application/json"})
+            with local.open(req, timeout=10) as response:
+                outcome["message"] = json.load(response)["choices"][0]["message"]
+        except Exception as error:
+            outcome["error_type"] = type(error).__name__
+        finally:
+            outcome["finished"] = time.monotonic()
+            done.set()
+    worker = threading.Thread(target=slow_request, daemon=True)
+    worker.start()
+    held = None
+    while time.monotonic() - started < 2:
+        held = next((event for event in events() if event.get("kind") == "held" and event.get("sequence") not in prior_sequences), None)
+        if held or done.wait(0.02):
+            break
+    assert held is not None, "SLOW completion returned without the fixed held marker"
+    assert set(held) == {"sequence", "kind"}, "Hold observation exposed nonfixed data"
+    assert not done.wait(max(0, started + 4.8 - time.monotonic())), "SLOW tools returned before the fixed hold"
+    assert not any(event.get("sequence") == held["sequence"] and event.get("kind") in {"tool", "content"} for event in events()), "Provider chose tools during the hold"
+    assert done.wait(6), "Bounded hold did not complete"
+    worker.join(timeout=1)
+    assert "error_type" not in outcome and outcome["finished"] - started >= 5, "Fixed five-second hold was not preserved"
+    slow_call = outcome["message"]["tool_calls"][0]
+    assert slow_call["function"]["name"] == "search_custom_api_catalog"
+    followup = {**slow, "messages": [*slow["messages"], outcome["message"], {"role": "tool", "tool_call_id": slow_call["id"], "content": json.dumps({"operations": [{"id": "renameWidget", "method": "PATCH", "path": "/widgets/{widget_id}"}], "next_offset": None})}]}
+    continued = time.monotonic()
+    proposal = completion(followup)
+    assert time.monotonic() - continued < 4.5, "Tool-result continuation repeated the hold"
+    assert proposal["tool_calls"][0]["function"]["name"] == "propose_custom_api_change", "SLOW changed WRITE intent or selected an external tool"
+    assert sum(event.get("kind") == "held" for event in events()) == 1, "A single initial slow turn was held more than once"
+    assert public_client._session is None, "Slow fixture selected an external builtin"
 
 
 def main():

@@ -80,15 +80,15 @@ def document(origin: str, variant: str) -> dict:
             "/widgets/{widget_id}": {"patch": {"operationId": "renameWidget", "parameters": [
                 {"name": "widget_id", "in": "path", "required": True, "schema": {"type": "string", "enum": ["1"]}}],
                 "requestBody": {"required": True, "content": {"application/json": {"schema": {
-                    "type": "object", "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 80}},
-                    "required": ["name"], "additionalProperties": False}}}},
+                    "type": "object", "properties": {"name": {"type": "string", "enum": ["before", "after"]}},
+                    "required": ["name"], "enum": [{"name": "before"}, {"name": "after"}]}}}},
                 "responses": {"200": response("application/json", {"type": "object"})}}},
             "/form": {"post": {"operationId": "submitForm", "requestBody": {"required": True, "content": {
                 "application/x-www-form-urlencoded": {"schema": {"type": "object", "properties": {"reason": {"type": "string", "enum": ["explicit fixture approval"]}},
-                    "required": ["reason"], "additionalProperties": False}}}}, "responses": {"200": response("application/json", {"type": "object"})}}},
+                    "required": ["reason"], "enum": [{"reason": "explicit fixture approval"}]}}}}, "responses": {"200": response("application/json", {"type": "object"})}}},
             "/upload": {"post": {"operationId": "uploadProof", "requestBody": {"required": True, "content": {
                 "multipart/form-data": {"schema": {"type": "object", "properties": {"file": {"type": "string", "format": "binary", "description": "Only the exact owned upload-proof.bin exported by this fixture is accepted."}},
-                    "required": ["file"], "additionalProperties": False}}}}, "responses": {"200": response("application/json", {"type": "object"})}}},
+                    "required": ["file"], "description": "Exactly one file part is accepted; additional multipart fields are rejected."}}}}, "responses": {"200": response("application/json", {"type": "object"})}}},
             "/text": {"get": read("readText", "text/plain", {"type": "string"})},
             "/xml": {"get": read("readXml", "application/xml", {"type": "string"})},
             "/binary": {"get": read("readBinary", "application/octet-stream", {"type": "string", "format": "binary"})},
