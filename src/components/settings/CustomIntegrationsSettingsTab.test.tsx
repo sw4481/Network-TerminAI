@@ -41,7 +41,7 @@ describe('Custom Integrations UI seam (mock IPC)', () => {
     expect(await screen.findByRole('heading', { name: 'Example API' })).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith('custom_integrations_build', {
       message: 'Connect all device APIs', documents: [{ url: 'https://docs.example.test/openapi.json' }, { name: 'Pasted documentation', text: 'Example API docs' }],
-      history: [], current: null,
+      history: [], current: null, id: null, jobId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
     });
     expect(screen.getByText('2 documented operations')).toBeInTheDocument();
     expect(screen.getByText('GET /devices')).toBeInTheDocument();
@@ -54,10 +54,10 @@ describe('Custom Integrations UI seam (mock IPC)', () => {
     expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
     await user.type(screen.getByLabelText('Request or revision'), 'Use the regional API');
     await user.click(screen.getByRole('button', { name: 'Revise draft' }));
-    await waitFor(() => expect(invoke).toHaveBeenLastCalledWith('custom_integrations_build', expect.objectContaining({
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'custom_integrations_build').at(-1)).toEqual(['custom_integrations_build', expect.objectContaining({
       message: 'Use the regional API', current: definition,
       history: [{ role: 'user', content: 'Connect all device APIs' }, { role: 'assistant', content: 'Review the complete draft.' }],
-    })));
+    })]));
     expect(invoke).not.toHaveBeenCalledWith('custom_integrations_activate', expect.anything());
   });
 });

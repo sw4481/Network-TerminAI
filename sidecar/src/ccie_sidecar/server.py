@@ -312,6 +312,18 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
     method = req.get("method")
     params = req.get("params", {})
 
+    if method == "agent.custom_integration_builder_turn":
+        from ccie_sidecar.agents.custom_integrations_builder import (
+            BuilderRequestError, BuilderResponseError, BuilderUnavailableError, builder_turn,
+        )
+
+        try:
+            return {"id": req_id, "type": "done", "result": builder_turn(params)}
+        except (BuilderRequestError, BuilderResponseError, BuilderUnavailableError) as error:
+            return {"id": req_id, "type": "error", "message": str(error)}
+        except Exception:
+            return {"id": req_id, "type": "error", "message": "Builder is unavailable; retry. Draft unchanged."}
+
     if method in {"agent.catalog_update_start", "agent.catalog_update_status"}:
         try:
             if not isinstance(params, dict):
@@ -1780,8 +1792,10 @@ class _LockedStdout:
 
 
 def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
-    # Initialize command intelligence singleton
-    command_intelligence.initialize()
+    builder_job = "--custom-integration-builder-job" in sys.argv[1:]
+    if not builder_job:
+        # Private Builder jobs have no unrelated services or terminal helpers.
+        command_intelligence.initialize()
 
     # Wrap stdout in a lock so the heartbeat thread can't interleave with the
     # request handler's NDJSON writes.
@@ -1794,13 +1808,14 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
     # the heartbeat: this pulls in a heavy import, and doing it after the heartbeat
     # thread starts would let the first beat race ahead of the first response.
     # Best-effort; touches only a file, never stdout.
-    try:
-        from ccie_sidecar.agents.architect_subagents import (
-            write_vendor_keyword_defaults_file,
-        )
-        write_vendor_keyword_defaults_file()
-    except Exception:
-        pass
+    if not builder_job:
+        try:
+            from ccie_sidecar.agents.architect_subagents import (
+                write_vendor_keyword_defaults_file,
+            )
+            write_vendor_keyword_defaults_file()
+        except Exception:
+            pass
 
     # Start the heartbeat emitter. The thread is a daemon so it exits when the
     # main run_loop returns.
@@ -1809,12 +1824,13 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
     # If WhatsApp is enabled and already linked, reconnect the client at boot so
     # the operator doesn't have to re-scan after an app restart. Best-effort;
     # never touches stdout and never blocks the loop (runs on its own thread).
-    try:
-        from ccie_sidecar.whatsapp_bridge import maybe_autostart
+    if not builder_job:
+        try:
+            from ccie_sidecar.whatsapp_bridge import maybe_autostart
 
-        maybe_autostart()
-    except Exception:
-        pass
+            maybe_autostart()
+        except Exception:
+            pass
 
     for line in stdin:
         line = line.strip()
@@ -1828,6 +1844,14 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
             stdout.flush()
             continue
 
+        if builder_job and (not isinstance(req, dict) or req.get("method") not in {
+            "ping", "agent.custom_integration_builder_turn",
+        }):
+            req_id = str(req.get("id", "")) if isinstance(req, dict) else ""
+            stdout.write(json.dumps({"id": req_id, "type": "error",
+                                     "message": "Builder job process accepts only Builder turns and ping."}) + "\n")
+            stdout.flush()
+            continue
         resp = handle_request(req)
         req_id = str(req.get("id", ""))
 

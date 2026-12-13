@@ -15,6 +15,9 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "custom_integrations_builder.rs"]
+pub mod builder;
+
 pub const ID_PREFIX: &str = "custom-integration-";
 pub(crate) const VAULT_OWNER_KEY: &str = "ccie_native_integration_id";
 
@@ -29,6 +32,8 @@ pub struct Record {
     pub enabled: bool,
     pub architect_enabled: bool,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,6 +91,7 @@ struct NativeRequest {
     method: reqwest::Method,
     url: url::Url,
     body: Option<Zeroizing<Vec<u8>>>,
+    headers: reqwest::header::HeaderMap,
     approved_change: bool,
     expires: Option<Instant>,
 }
@@ -103,6 +109,7 @@ impl Drop for Credentials {
     }
 }
 
+#[derive(Clone)]
 pub struct Runtime {
     db: Arc<Mutex<Connection>>,
     vault: Arc<VaultState>,
@@ -132,6 +139,17 @@ impl Runtime {
     fn write(&self, stored: &Stored, expected: Option<&str>) -> Result<(), String> {
         let text = serde_json::to_string(stored).map_err(|e| e.to_string())?;
         let db = self.db.lock();
+        self.write_prepared(&db, stored, &text, expected)
+    }
+
+    /// Shared CAS admission while a caller already owns the database commit lock.
+    fn write_prepared(
+        &self,
+        db: &Connection,
+        stored: &Stored,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
         let changed = match expected {
             Some(old) => db.execute(
                 "UPDATE custom_integrations SET state_json = ?2 WHERE id = ?1 AND state_json = ?3",
@@ -184,36 +202,46 @@ impl Runtime {
         record
     }
 
-    pub fn save(&self, id: Option<String>, definition: Value) -> Result<Record, String> {
+    fn empty() -> Stored {
+        Stored {
+            record: Record {
+                id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
+                draft: Value::Null,
+                active: None,
+                values: json!({}),
+                configured: false,
+                tested: false,
+                enabled: false,
+                architect_enabled: false,
+                revision: 0,
+                builder: None,
+            },
+            secret_id: None,
+            generation: 0,
+            revocation_epoch: 0,
+            architect_epoch: 0,
+            tested: None,
+            active_stamp: None,
+        }
+    }
+
+    pub fn save(&self, id: Option<String>, mut definition: Value) -> Result<Record, String> {
         validate_definition(&definition)?;
         let (mut stored, old) = match id {
             Some(id) => {
                 let (stored, old) = self.load(&id)?;
                 (stored, Some(old))
             }
-            None => (
-                Stored {
-                    record: Record {
-                        id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
-                        draft: Value::Null,
-                        active: None,
-                        values: json!({}),
-                        configured: false,
-                        tested: false,
-                        enabled: false,
-                        architect_enabled: false,
-                        revision: 0,
-                    },
-                    secret_id: None,
-                    generation: 0,
-                    revocation_epoch: 0,
-                    architect_epoch: 0,
-                    tested: None,
-                    active_stamp: None,
-                },
-                None,
-            ),
+            None => (Self::empty(), None),
         };
+        if stored.record.builder.is_some()
+            || definition["operations"].as_array().is_some_and(|ops| {
+                ops.iter()
+                    .any(|op| op.get("connection_test_without_arguments").is_some())
+            })
+        {
+            builder::refresh(&mut definition)?;
+        }
         stored.record.draft = definition;
         stored.record.revision += 1;
         stored.tested = None;
@@ -247,12 +275,7 @@ impl Runtime {
         if stored.record.draft["auth"]["type"] != "basic" {
             return Err("This initial integration slice supports Basic authentication only".into());
         }
-        if stored.record.draft["fields"]
-            .as_array()
-            .is_none_or(|fields| !fields.is_empty())
-        {
-            return Err("Additional header/query settings are not supported yet".into());
-        }
+        let settings = builder::settings(&stored.record.draft, &values)?;
         let envelope = values["vault_envelope_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -319,7 +342,8 @@ impl Runtime {
                 .map_err(|_| "Could not store credentials in the unlocked vault")?;
             stored.secret_id = Some(secret.id);
         }
-        stored.record.values = json!({"vault_envelope_id": envelope, "reviewed_reads": reads});
+        stored.record.values =
+            json!({"vault_envelope_id": envelope, "reviewed_reads": reads, "settings": settings});
         stored.record.configured = true;
         stored.record.enabled = false;
         stored.record.architect_enabled = false;
@@ -353,7 +377,12 @@ impl Runtime {
                 "Connection tests require an explicitly reviewed non-mutating operation".into(),
             );
         }
-        let request = prepare_request(&stored.record.draft, operation, json!({}))?;
+        let request = prepare_request(
+            &stored.record.draft,
+            operation,
+            json!({}),
+            &stored.record.values,
+        )?;
         let result = self.fetch(&stored, request, &stamp, None).await?;
         let (mut current, old) = self.load(id)?;
         if self.stamp(&current, current.record.revision)? != stamp {
@@ -605,7 +634,7 @@ impl Runtime {
         if !reviewed_read(&stored, definition, operation) {
             return Err("Operation requires a fresh native user approval".into());
         }
-        let request = prepare_request(definition, operation, arguments)?;
+        let request = prepare_request(definition, operation, arguments, &stored.record.values)?;
         tokio::select! {
             biased;
             _ = wait_cancelled(&binding.cancelled) => Err("Custom integration read cancelled".into()),
@@ -635,7 +664,8 @@ impl Runtime {
             .active
             .as_ref()
             .ok_or("Integration is not active")?;
-        let mut request = prepare_request(definition, operation_id, arguments)?;
+        let mut request =
+            prepare_request(definition, operation_id, arguments, &stored.record.values)?;
         let deadline = Instant::now() + ttl;
         let mut public_body = match &request.body {
             Some(bytes) => serde_json::from_slice(bytes).map_err(|_| "Invalid canonical body")?,
@@ -667,6 +697,14 @@ impl Runtime {
                 &[&credentials.password, &encoded],
             );
         }
+        let mut public_headers = json!({});
+        for (name, value) in &request.headers {
+            public_headers[name.as_str()] =
+                json!(value.to_str().map_err(|_| "Invalid fixed header preview")?);
+        }
+        if request.body.is_some() {
+            public_headers["Content-Type"] = json!("application/json");
+        }
         let preview = ApprovalPreview {
             request_id: format!("{CHANGE_APPROVAL_PREFIX}{}", uuid::Uuid::new_v4()),
             integration_id: binding.id.clone(),
@@ -677,12 +715,12 @@ impl Runtime {
                 .to_owned(),
             method: request.method.to_string(),
             url: request.url.to_string(),
-            query: json!({}),
-            headers: if request.body.is_some() {
-                json!({"Content-Type":"application/json"})
-            } else {
-                json!({})
-            },
+            query: json!(request
+                .url
+                .query_pairs()
+                .into_owned()
+                .collect::<std::collections::BTreeMap<_, _>>()),
+            headers: public_headers,
             body: public_body,
             has_body: request.body.is_some(),
             summary: operation(definition, operation_id)?["summary"]
@@ -756,6 +794,7 @@ impl Runtime {
             method,
             url,
             body,
+            headers,
             approved_change,
             expires,
         } = request;
@@ -815,6 +854,7 @@ impl Runtime {
         }
         let mut builder = client
             .request(method, url)
+            .headers(headers)
             .basic_auth(&credentials.username, Some(&credentials.password));
         if let Some(body) = body {
             builder = builder
@@ -1013,12 +1053,8 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
     {
         return Err("Unsupported HTTP method".into());
     }
-    if !operation["parameters"].is_null()
-        && operation["parameters"]
-            .as_array()
-            .is_none_or(|a| !a.is_empty())
-    {
-        return Err("Parameterized operations require the later serialization slice".into());
+    if !operation["parameters"].is_null() {
+        builder::operation_fields(definition, operation)?;
     }
     if let Some(servers) = operation.get("effective_servers") {
         let contract = &operation["documented_contract"];
@@ -1032,9 +1068,13 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
                 .get("requestBody")
                 .is_some_and(|declared| declared != &operation["request_body"])
             || contract.get("parameters").is_some_and(|declared| {
-                declared
-                    .as_array()
-                    .is_none_or(|parameters| !parameters.is_empty())
+                declared.as_array().is_none_or(|parameters| {
+                    parameters.iter().any(|p| {
+                        operation["parameters"]
+                            .as_array()
+                            .is_none_or(|all| !all.contains(p))
+                    })
+                })
             })
         {
             return Err("Unsupported or inconsistent documented operation contract".into());
@@ -1268,8 +1308,9 @@ fn prepare_request(
     definition: &Value,
     id: &str,
     arguments: Value,
+    values: &Value,
 ) -> Result<NativeRequest, String> {
-    let url = route(definition, id)?;
+    let mut url = route(definition, id)?;
     let op = operation(definition, id)?;
     let args = arguments
         .as_object()
@@ -1314,10 +1355,15 @@ fn prepare_request(
     };
     let method = reqwest::Method::from_bytes(op["method"].as_str().unwrap_or("").as_bytes())
         .map_err(|_| "Invalid method")?;
+    let (headers, query) = builder::fixed_inputs(definition, op, values)?;
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
     Ok(NativeRequest {
         method,
         url,
         body,
+        headers,
         approved_change: false,
         expires: None,
     })
@@ -1397,3 +1443,7 @@ mod issue_25_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_26_tests.rs"]
 mod issue_26_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_27_tests.rs"]
+mod issue_27_tests;

@@ -50,7 +50,8 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Generate draft' }));
     await screen.findByRole('heading', { name: 'Catalog API' });
     expect(invoke).toHaveBeenCalledWith('custom_integrations_build', {
-      message: '', documents: [{ name: 'first.json', text: json }, { name: 'second.yaml', text: yaml }, { name: 'Pasted documentation', text: pasted }], history: [], current: null,
+      message: 'Create an agent for all documented REST operations in the supplied specifications; ask for missing details.', documents: [{ name: 'first.json', text: json }, { name: 'second.yaml', text: yaml }, { name: 'Pasted documentation', text: pasted }], history: [], current: null,
+      id: null, jobId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
     });
     expect(screen.getByRole('checkbox', { name: 'I reviewed GET /devices as non-mutating' })).not.toBeChecked();
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate', 'custom_integrations_save'].includes(command))).toBe(false);

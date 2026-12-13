@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    commands::custom_integrations::custom_integrations_build, vault::InMemoryKeyringStore,
+    commands::custom_integrations::custom_integrations_import, vault::InMemoryKeyringStore,
 };
 
 fn runtime() -> Runtime {
@@ -28,7 +28,7 @@ fn source(paths: Value) -> Value {
 fn identical_inbound_and_outbound_contracts_are_never_reconciled_into_one_operation() {
     let mut document = source(json!({"/health":{"get":{}}}));
     document["webhooks"] = json!({"/health":{"get":{}}});
-    let built = custom_integrations_build(vec![
+    let built = custom_integrations_import(vec![
         json!({"name":"directions.json","text":document.to_string()}),
     ])
     .unwrap();
@@ -142,7 +142,7 @@ async fn outbound_conflicts_use_canonical_destination_not_relative_path_or_inbou
         json!({"name":format!("{name}.json"),"text":document.to_string()})
     })
     .collect::<Vec<_>>();
-    let built = custom_integrations_build(documents.clone()).unwrap();
+    let built = custom_integrations_import(documents.clone()).unwrap();
     let draft = &built["definition"];
     assert_eq!(draft["coverage"]["known_operations"], 4);
     assert_eq!(draft["coverage"]["unsupported_operations"],1,"different origins/base paths are not conflicting requests; inbound routes cannot block outbound reads");
@@ -188,7 +188,7 @@ async fn outbound_conflicts_use_canonical_destination_not_relative_path_or_inbou
     );
     other["servers"] = json!([{"url":format!("{}/",origins[0])}]);
     conflicting.push(json!({"name":"conflict.json","text":other.to_string()}));
-    let conflicting = custom_integrations_build(conflicting).unwrap();
+    let conflicting = custom_integrations_import(conflicting).unwrap();
     let operations = conflicting["definition"]["operations"].as_array().unwrap();
     for name in ["one", "conflict"] {
         assert!(
@@ -247,7 +247,7 @@ async fn reference_like_literal_payloads_remain_data_while_real_schema_and_examp
     document["paths"]["/health"]["get"]["x-data"] = literal.clone();
     let request_schema = json!({"type":"object","properties":{"$ref":{"$ref":"#/components/schemas/Text"},"example":{"$ref":"#/components/schemas/Text"},"literalEnum":{"type":"object","enum":[literal],"default":literal}},"example":literal,"examples":[literal],"default":literal,"x-data":literal});
     document["paths"]["/things"]["post"]["requestBody"] = json!({"content":{"application/json":{"schema":request_schema,"example":literal,"examples":{"fromReference":{"$ref":"#/components/examples/Shared"}}}}});
-    let built = custom_integrations_build(vec![
+    let built = custom_integrations_import(vec![
         json!({"name":"literals.json","text":document.to_string()}),
     ])
     .unwrap();
@@ -314,7 +314,7 @@ fn wrong_kind_reference_targets_report_incomplete_coverage_but_boolean_schemas_k
             json!({"/health":{"get":{"operationId":"health"}},"/hidden":{"$ref":"#/components/pathItems/Wrong"}}),
         );
         document["components"]["pathItems"] = json!({"Wrong":target});
-        let built = custom_integrations_build(vec![
+        let built = custom_integrations_import(vec![
             json!({"name":"wrong-kind.json","text":document.to_string()}),
         ])
         .unwrap();
@@ -367,7 +367,7 @@ fn supplied_sources_reconcile_all_operations_duplicates_conflicts_and_original_i
     let second = source(
         json!({"/devices":{"get":{"operationId":"same"}},"/other":{"post":{"operationId":"same"}},"/admin":{"delete":{"operationId":"reset","summary":"different contract"}}}),
     );
-    let built = custom_integrations_build(vec![
+    let built = custom_integrations_import(vec![
         json!({"name":"one.json","text":first.to_string()}),
         json!({"name":"two.yaml","text":second.to_string()}),
     ])
@@ -411,7 +411,7 @@ fn supplied_sources_reconcile_all_operations_duplicates_conflicts_and_original_i
         .unwrap()
         .iter()
         .any(|w| w.as_str().unwrap().contains("Duplicate")));
-    let repeated = custom_integrations_build(vec![
+    let repeated = custom_integrations_import(vec![
         json!({"name":"one.json","text":first.to_string()}),
         json!({"name":"two.yaml","text":second.to_string()}),
     ])
@@ -441,7 +441,7 @@ fn local_references_and_inherited_overrides_preserve_contracts_without_guessing_
     document["components"]["schemas"] = json!({"Device":{"type":"object"}});
     document["components"]["requestBodies"] =
         json!({"Loop":{"$ref":"#/components/requestBodies/Loop"}});
-    let result = custom_integrations_build(vec![
+    let result = custom_integrations_import(vec![
         json!({"name":"refs.json","text":document.to_string()}),
     ])
     .unwrap();
@@ -742,7 +742,7 @@ fn large_sources_above_legacy_yaml_default_keep_every_operation_and_unrelated_wr
     document["info"]["x-padding"] = json!("literal markdown * is not a YAML alias. ".repeat(8000));
     let text = document.to_string();
     assert!(text.len() > 256 * 1024 && text.len() < 2 * 1024 * 1024);
-    let built = custom_integrations_build(vec![json!({"name":"large.json","text":text})]).unwrap();
+    let built = custom_integrations_import(vec![json!({"name":"large.json","text":text})]).unwrap();
     let draft = &built["definition"];
     assert_eq!(draft["coverage"]["known_operations"], 651);
     assert_eq!(draft["coverage"]["complete"], true);
@@ -776,13 +776,13 @@ fn hostile_and_partial_sources_never_return_complete_looking_truncated_coverage(
     ];
     let rt = runtime();
     for text in hostile {
-        let error = custom_integrations_build(vec![json!({"name":"hostile.yaml","text":text})])
+        let error = custom_integrations_import(vec![json!({"name":"hostile.yaml","text":text})])
             .unwrap_err();
         assert!(
             error.contains("incomplete"),
             "rejected input cannot claim complete coverage: {error}"
         );
-        let partial = custom_integrations_build(vec![
+        let partial = custom_integrations_import(vec![
             json!({"name":"valid.json","text":valid}),
             json!({"name":"hostile.yaml","text":text}),
         ])
@@ -795,10 +795,10 @@ fn hostile_and_partial_sources_never_return_complete_looking_truncated_coverage(
         assert!(!saved.enabled && saved.active.is_none());
         assert!(rt.activate(&saved.id).is_err());
     }
-    assert!(custom_integrations_build(vec![json!({"text":valid}); 17])
+    assert!(custom_integrations_import(vec![json!({"text":valid}); 17])
         .unwrap_err()
         .contains("incomplete"));
-    let url = custom_integrations_build(vec![
+    let url = custom_integrations_import(vec![
         json!({"name":"valid.json","text":valid}),
         json!({"url":"https://do-not-fetch.example.test/api"}),
     ])
@@ -821,10 +821,10 @@ fn hostile_and_partial_sources_never_return_complete_looking_truncated_coverage(
 fn unnamed_operation_ids_survive_source_renames_and_unrelated_document_edits() {
     let mut document = source(json!({"/health":{"get":{}}}));
     let first =
-        custom_integrations_build(vec![json!({"name":"one.json","text":document.to_string()})])
+        custom_integrations_import(vec![json!({"name":"one.json","text":document.to_string()})])
             .unwrap();
     document["info"]["description"] = json!("New prose does not change endpoint identity");
-    let second = custom_integrations_build(vec![
+    let second = custom_integrations_import(vec![
         json!({"name":"renamed.yaml","text":document.to_string()}),
     ])
     .unwrap();
@@ -868,7 +868,7 @@ fn all_http_methods_and_output_limits_are_reported_without_task_filtering_or_tru
     let error = import_openapi(&expanded.to_string()).unwrap_err();
     assert!(error.contains("incomplete") && error.contains("limit"));
     let total = vec![json!({"text":" ".repeat(2 * 1024 * 1024)}); 5];
-    assert!(custom_integrations_build(total)
+    assert!(custom_integrations_import(total)
         .unwrap_err()
         .contains("8 MiB"));
 }
@@ -892,7 +892,7 @@ paths:
   /unrelated/admin:
     delete: {operationId: reset}
 "#;
-    let result = custom_integrations_build(vec![json!({"name":"inventory.yaml","text":text})])
+    let result = custom_integrations_import(vec![json!({"name":"inventory.yaml","text":text})])
         .expect("structured Swagger YAML must import without model or product calls");
     let draft = &result["definition"];
     assert_eq!(

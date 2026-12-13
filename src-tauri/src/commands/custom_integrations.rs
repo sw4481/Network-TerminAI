@@ -36,11 +36,11 @@ pub(crate) fn requires_native(state: &AppState, agent_id: &str) -> Result<bool, 
 
 #[tauri::command]
 pub fn custom_integrations_list(state: State<'_, AppState>) -> Result<Vec<Record>, String> {
-    runtime(&state)?.list()
+    crate::custom_integrations::builder::list(&state)
 }
 
 #[tauri::command]
-pub fn custom_integrations_build(documents: Vec<Value>) -> Result<Value, String> {
+pub fn custom_integrations_import(documents: Vec<Value>) -> Result<Value, String> {
     let definition = import_openapi_documents(&documents)?;
     let count = definition["operations"].as_array().map_or(0, Vec::len);
     let unsupported = definition["coverage"]["unsupported_operations"]
@@ -55,6 +55,43 @@ pub fn custom_integrations_build(documents: Vec<Value>) -> Result<Value, String>
         json!({"reply": format!("{coverage}: {count} documented operations, {unsupported} unsupported. No model or product API calls were made. A connection test is not full API coverage proof. Review supported reads before activation."),
         "definition": definition, "questions": []}),
     )
+}
+
+#[tauri::command]
+pub async fn custom_integrations_build(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    job_id: Option<String>,
+    message: String,
+    documents: Vec<Value>,
+    history: Option<Vec<Value>>,
+    current: Option<Value>,
+) -> Result<Value, String> {
+    let _ = current; // Caller presentation state is never native catalog authority.
+    crate::custom_integrations::builder::build(
+        &state,
+        id,
+        job_id,
+        message,
+        documents,
+        history.unwrap_or_default(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn custom_integrations_builder_status(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<Value, String> {
+    crate::custom_integrations::builder::status(&state, &job_id, false)
+}
+#[tauri::command]
+pub fn custom_integrations_builder_cancel(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<Value, String> {
+    crate::custom_integrations::builder::status(&state, &job_id, true)
 }
 
 #[tauri::command]

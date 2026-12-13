@@ -43,6 +43,13 @@ impl AgentBridge {
         Self::new(self.program.clone(), self.args.clone())
     }
 
+    /// Dedicated tool-free Builder role; never shares the main RPC queue.
+    pub fn isolated_builder(&self) -> Self {
+        let mut args = self.args.clone();
+        args.push("--custom-integration-builder-job".into());
+        Self::new(self.program.clone(), args)
+    }
+
     /// Tear the child down. Next `call` re-spawns lazily.
     pub fn restart(&self) -> Result<()> {
         self.supervisor.try_shutdown()

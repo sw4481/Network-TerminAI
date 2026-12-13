@@ -1,12 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
 
+export type CustomIntegrationScalar = string | number | boolean;
+export type CustomIntegrationValues = Record<string, CustomIntegrationScalar | string[] | Record<string, CustomIntegrationScalar>>;
 export type CustomIntegrationField = {
-  key: string; label: string; required?: boolean; secret?: boolean;
-  default?: string; location: 'header' | 'query'; name: string;
+  key: string; source_id?: string; label: string; required?: boolean; secret?: boolean;
+  type?: 'string' | 'integer' | 'number' | 'boolean'; schema?: unknown; operation_ids?: string[];
+  default?: CustomIntegrationScalar; enum?: CustomIntegrationScalar[];
+  location: 'header' | 'query'; name: string;
 };
 export type CustomIntegrationOperation = {
   id: string; method: string; path: string; summary?: string; read_only: boolean;
   parameters?: unknown[]; request_body?: unknown; unsupported_reason?: string;
+  connection_test_without_arguments?: boolean;
   source_evidence?: { source: string; pointer: string; hash: string; version?: string | null }[];
   effective_servers?: { url: string; [key: string]: unknown }[];
   effective_security?: unknown; security_schemes?: Record<string, unknown>;
@@ -27,17 +32,27 @@ export type CustomIntegrationDefinition = {
 };
 export type CustomIntegrationRecord = {
   id: string; draft: CustomIntegrationDefinition; active: CustomIntegrationDefinition | null;
-  values: Record<string, string | string[]>; configured: boolean; tested: boolean;
+  values: CustomIntegrationValues; configured: boolean; tested: boolean;
   enabled: boolean; architect_enabled: boolean; revision: number;
+  builder?: { messages: IntegrationMessage[]; documents: IntegrationDocument[]; questions: string[];
+    job_id: string; status: IntegrationBuilderStatus; phase?: string | null; cleanup_error?: string | null; error?: string; generation: number };
 };
 export type IntegrationDocument = { name: string; text: string } | { url: string };
 export type IntegrationMessage = { role: 'user' | 'assistant'; content: string };
+export type IntegrationBuilderStatus = 'running' | 'cleanup_pending' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'obsolete' | 'unknown';
+export type IntegrationBuilderJob = {
+  job_id: string; status: IntegrationBuilderStatus; phase?: string | null; record_id?: string | null;
+  record?: CustomIntegrationRecord | null; error?: string; cleanup_error?: string | null;
+};
 export type IntegrationBuildRequest = {
+  id?: string | null; jobId?: string;
   message: string; documents: IntegrationDocument[]; history: IntegrationMessage[];
   current: CustomIntegrationDefinition | null;
 };
 export type IntegrationBuildResult = {
   reply: string; definition: CustomIntegrationDefinition | null; questions: string[];
+  record?: CustomIntegrationRecord | null; job_id?: string; status?: IntegrationBuilderStatus; error?: string;
+  phase?: string | null; cleanup_error?: string | null;
 };
 export type CustomIntegrationApprovalRequest = {
   request_id: string; integration_id: string; operation_id: string; name: string;
@@ -48,9 +63,15 @@ export type CustomIntegrationApprovalRequest = {
 export const customIntegrationsList = () => invoke<CustomIntegrationRecord[]>('custom_integrations_list');
 export const customIntegrationsBuild = (request: IntegrationBuildRequest) =>
   invoke<IntegrationBuildResult>('custom_integrations_build', { ...request });
+export const customIntegrationsImport = (documents: IntegrationDocument[]) =>
+  invoke<IntegrationBuildResult>('custom_integrations_import', { documents });
+export const customIntegrationsBuilderStatus = (jobId: string) =>
+  invoke<IntegrationBuilderJob>('custom_integrations_builder_status', { jobId });
+export const customIntegrationsBuilderCancel = (jobId: string) =>
+  invoke<IntegrationBuilderJob>('custom_integrations_builder_cancel', { jobId });
 export const customIntegrationsSave = (id: string | null, definition: CustomIntegrationDefinition) =>
   invoke<CustomIntegrationRecord>('custom_integrations_save', { id, definition });
-export const customIntegrationsConfigure = (id: string, values: Record<string, string | string[]>, credentials: Record<string, string>) =>
+export const customIntegrationsConfigure = (id: string, values: CustomIntegrationValues, credentials: Record<string, string>) =>
   invoke<CustomIntegrationRecord>('custom_integrations_configure', { id, values, credentials });
 export const customIntegrationsTest = (id: string) =>
   invoke<{ ok: boolean; message: string }>('custom_integrations_test', { id });

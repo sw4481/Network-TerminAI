@@ -381,6 +381,7 @@ pub struct AppState {
     /// Held database-scoped course ownership; errors disable course work in this instance.
     pub courses: Result<Arc<crate::courses::runtime::CourseRuntime>, String>,
     pub agent: Arc<AgentBridge>,
+    pub integration_builder_jobs: Arc<crate::custom_integrations::builder::Jobs>,
     pub mcp_bridge: Arc<crate::mcp::McpBridge>,
     pub skills_loader: Arc<skills::SkillsLoader>,
     pub agents_loader: Arc<agents::AgentsLoader>,
@@ -615,6 +616,7 @@ impl AppState {
             db: db_arc.clone(),
             courses,
             agent,
+            integration_builder_jobs: Arc::new(crate::custom_integrations::builder::Jobs::default()),
             mcp_bridge,
             skills_loader,
             agents_loader,

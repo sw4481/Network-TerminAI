@@ -222,6 +222,17 @@ pub enum SupervisorEvent {
     Disconnected(String),
 }
 
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy)]
+pub(crate) enum FixtureStopFault {
+    SignalDenied,
+    ReapDeadline,
+    WaitLost,
+    Clear,
+    ReapFixture,
+    DisposeReapedFixture,
+}
+
 enum WaitAuthority {
     Owned,
     Reaped(std::process::ExitStatus),
@@ -803,6 +814,48 @@ impl SidecarSupervisor {
                 Err(_) => bail!("sidecar channel closed"),
             }
         }
+    }
+
+    /// External process syscall boundary used only by real-child acceptance fixtures.
+    #[cfg(all(test, unix))]
+    pub(crate) fn fixture_stop_fault(&self, fault: FixtureStopFault) -> Result<u32> {
+        let inner = self
+            .inner
+            .lock()
+            .as_ref()
+            .cloned()
+            .context("Fixture child is not running")?;
+        let mut owned = inner.child.lock();
+        let pid = owned.id();
+        match fault {
+            FixtureStopFault::SignalDenied => owned.kill_error = Some(libc::EPERM),
+            FixtureStopFault::ReapDeadline => owned.kill_error = Some(0),
+            FixtureStopFault::WaitLost => owned.wait_script.push_back(Some(libc::EIO)),
+            FixtureStopFault::Clear => {
+                owned.kill_error = None;
+                owned.wait_script.clear();
+            }
+            FixtureStopFault::ReapFixture => {
+                // Keep production's lost-authority latch sticky. The fixture retains
+                // the exact std::Child, never a PID-only cleanup capability.
+                if owned.child.try_wait()?.is_none() {
+                    owned.child.kill()?;
+                }
+                owned.child.wait()?;
+            }
+            FixtureStopFault::DisposeReapedFixture => {
+                anyhow::ensure!(
+                    owned.child.try_wait()?.is_some(),
+                    "Fixture must be physically reaped first"
+                );
+                drop(owned);
+                self.inner.lock().take();
+                RETAINED_SIDECARS
+                    .lock()
+                    .retain(|owner| !Arc::ptr_eq(owner, &inner));
+            }
+        }
+        Ok(pid)
     }
 
     /// Permanently seal a private owner before stopping. Ordinary agent shutdown

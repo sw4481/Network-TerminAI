@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -66,7 +67,7 @@ def get_saved_config() -> dict[str, Any] | None:
             return config
         return None
     except Exception as e:
-        print(f"Failed to read AI config: {e}")
+        print(f"Failed to read AI config: {e}", file=sys.stderr)
         return None
 
 # Phase 4: MCP tool integration

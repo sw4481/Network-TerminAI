@@ -6,6 +6,7 @@
   border-radius: 4px; background: var(--surface-terminal); color: var(--text-primary); font: inherit;
 }
 .custom-integration-fields textarea { resize: vertical; }
+.custom-integration-fields input[type='checkbox'] { width: 16px; height: 16px; }
 .custom-integrations-tab :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .custom-integrations-tab h4 { margin: 1.5rem 0 .5rem; }
 .custom-integrations-tab pre { white-space: pre-wrap; overflow-wrap: anywhere; }
