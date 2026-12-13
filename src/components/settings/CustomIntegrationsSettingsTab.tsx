@@ -142,7 +142,7 @@ export default function CustomIntegrationsSettingsTab() {
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
       <p>Pasted OpenAPI 3 JSON, Basic authentication, and static GET, POST, PUT, PATCH, DELETE operations with JSON bodies are supported. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
-      <p>URL imports, conversational AI, other authentication, parameters, custom headers, form/file uploads, and Network Architect delegation follow later.</p>
+      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. URL imports, conversational AI, other authentication, parameters, custom headers, and form/file uploads follow later.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations

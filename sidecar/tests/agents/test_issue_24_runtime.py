@@ -140,7 +140,7 @@ def test_root_routes_two_custom_ids_and_safe_builtin_through_real_parallel_graph
     params = start()
     first = request_event(rpc("agent.custom_architect_start", params, "root-start"))
     assert first["thread_id"] == params["thread_id"]
-    assert {tool.name for tool in model.bound} == CUSTOM_TOOLS | {"safe_builtin_inventory"}
+    assert {tool.name for tool in model.bound} == CUSTOM_TOOLS | {"safe_builtin_inventory", "delegate_custom_api"}
     schemas = {tool.name: tool.tool_call_schema.model_json_schema() for tool in model.bound}
     for name in ("read_custom_api", "propose_custom_api_change"):
         assert set(schemas[name]["properties"]) == {"integration_id", "operation_id", "arguments"}

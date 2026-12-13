@@ -53,7 +53,8 @@ it('offers unchecked GET/POST non-mutating review, keeps writes approval-require
     ]),
   }) });
   expect(screen.getByText(/static GET.*POST.*PUT.*PATCH.*DELETE/i)).toBeInTheDocument();
-  expect(screen.getByText(/parameter.*form.*file.*Architect.*later/i)).toBeInTheDocument();
+  expect(screen.getByText(/parameter.*form.*file.*later/i)).toBeInTheDocument();
+  expect(screen.getByText(/Architect supports direct calls and delegated specialists through the same native approval boundary/i)).toBeInTheDocument();
 });
 it('reviews a body-required POST but only selects and saves an argumentless GET as the connection test', async () => {
   const requiredDefinition = { ...definition, test_operation: 'search', operations: definition.operations.map(operation => operation.id === 'search'

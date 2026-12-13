@@ -422,6 +422,9 @@ pub struct HeartbeatPayload {
 
 type HeartbeatSink = Arc<dyn Fn(HeartbeatPayload) + Send + Sync>;
 
+/// Native-only liveness bound to one actual Inner owner, never a reusable PID.
+pub(crate) type ProcessGuard = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Long-lived sidecar process manager. One reader thread demuxes stdout lines
 /// back to waiting callers by request `id`. Call `call` / `call_stream_ex`
 /// concurrently from any number of tasks.
@@ -448,6 +451,23 @@ impl SidecarSupervisor {
             closed: AtomicBool::new(false),
             heartbeat_sink: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Capture this process owner. A stop, exit, wait error or replacement can
+    /// never revive the guard, even if a subsequent call spawns another child.
+    pub(crate) fn process_guard(&self) -> Result<ProcessGuard> {
+        let inner = self.get_or_spawn()?;
+        Ok(Arc::new(move || {
+            if inner.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            let alive = inner
+                .child
+                .lock()
+                .try_wait()
+                .is_ok_and(|status| status.is_none());
+            alive && !inner.stopped.load(Ordering::Acquire)
+        }))
     }
 
     /// Install a callback that receives every sidecar heartbeat. Replaces any

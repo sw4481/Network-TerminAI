@@ -59,6 +59,7 @@ pub struct ReadBinding {
     stamp: Stamp,
     revocation_epoch: u64,
     architect_epoch: Option<u64>,
+    pub(crate) process_guard: Option<crate::bridge::ProcessGuard>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -429,6 +430,7 @@ impl Runtime {
             stamp: self.check_active(&stored)?,
             revocation_epoch: stored.revocation_epoch,
             architect_epoch: Some(stored.architect_epoch),
+            process_guard: None,
             cancelled,
         })
     }
@@ -458,6 +460,7 @@ impl Runtime {
             || binding.architect_epoch.is_some_and(|epoch| {
                 !stored.record.architect_enabled || stored.architect_epoch != epoch
             })
+            || binding.process_guard.as_ref().is_some_and(|alive| !alive())
         {
             return Err("Integration run is stale or disabled".into());
         }
@@ -516,6 +519,7 @@ impl Runtime {
             stamp: self.check_active(&stored)?,
             revocation_epoch: stored.revocation_epoch,
             architect_epoch: None,
+            process_guard: None,
             cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -1283,3 +1287,7 @@ mod issue_23_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_24_tests.rs"]
 mod issue_24_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_25_tests.rs"]
+mod issue_25_tests;

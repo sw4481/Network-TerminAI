@@ -358,6 +358,14 @@ pub(crate) async fn run(
         .flatten()
         .unwrap_or(32)
         .clamp(1, 32);
+    let process_guard = state
+        .agent
+        .supervisor()
+        .process_guard()
+        .map_err(|_| "Could not establish the sidecar process lifetime")?;
+    for binding in bindings.values_mut() {
+        binding.process_guard = Some(process_guard.clone());
+    }
     let control = if architect {
         Some(
             RunControl::start(
@@ -390,6 +398,9 @@ pub(crate) async fn run(
         for _ in 0..=budget {
             if cancel.load(Ordering::Acquire) {
                 return Err("Custom integration run cancelled".into());
+            }
+            if !process_guard() {
+                return Err("Sidecar process ended; pending integration authority was revoked. Earlier actions may already have completed. No automatic retry was made; inspect remote state before a new request.".into());
             }
             let capture = Arc::new(Mutex::new(Capture::default()));
             let captured = capture.clone();
@@ -539,15 +550,17 @@ pub(crate) async fn run(
         Err("Custom integration read budget reached; start a new request".into())
     }
     .await;
-    // Cleanup is after the streaming RPC, never a reentrant callback.
-    let _ = tokio::time::timeout(
-        Duration::from_secs(5),
-        state.agent.call(
-            "agent.custom_integration_cancel",
-            json!({"thread_id":thread_id}),
-        ),
-    )
-    .await;
+    // Never respawn a different process to clean up an obsolete checkpoint.
+    if process_guard() {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            state.agent.call(
+                "agent.custom_integration_cancel",
+                json!({"thread_id":thread_id}),
+            ),
+        )
+        .await;
+    }
     if let Err(message) = &result {
         if !cancel.load(Ordering::Acquire) {
             let _ = on_event.send(ReactEvent::Error {
