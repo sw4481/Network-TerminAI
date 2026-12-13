@@ -13,6 +13,18 @@
 .custom-integration-history p { white-space: pre-wrap; margin-top: .35rem; }
 .custom-integration-operations { max-height: 22rem; overflow-y: auto; padding-left: 1.5rem; }
 .custom-integration-operations li { padding-block: .35rem; }
+.custom-integration-search { display: grid; gap: .5rem; }
+.custom-integration-search input {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: .6rem;
+  border: 1px solid var(--border-default); border-radius: 4px;
+  background: var(--surface-terminal); color: var(--text-primary); font: inherit;
+}
+.custom-integration-uploads { padding-left: 1.5rem; }
+.custom-integration-uploads li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block: .5rem; }
+.custom-integration-uploads li span { min-width: 0; }
+.custom-integration-pages { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; }
+.custom-integration-operations pre, .custom-integrations-tab details > pre { max-height: 20rem; overflow: auto; padding: .75rem; background: var(--surface-terminal); }
+.custom-integration-coverage { padding: .75rem; border: 1px solid var(--border-default); border-radius: 4px; }
 .custom-integrations-tab .ise-actions { flex-wrap: wrap; gap: .75rem; }
 .custom-integrations-tab .ise-checkbox-label { display: flex; gap: .5rem; margin-block: 1rem; }
 @media (max-width: 600px) { .custom-integrations-tab { padding: 1rem; } }

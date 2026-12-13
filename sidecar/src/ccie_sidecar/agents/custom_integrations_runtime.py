@@ -5,7 +5,7 @@ import json
 import threading
 from ipaddress import IPv4Address
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 from uuid import UUID, uuid5
 from urllib.parse import urlsplit
 
@@ -13,9 +13,14 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import before_model
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, StrictStr
+
+
+_CatalogOffset = Annotated[StrictInt, Field(ge=0, le=1_000_000)]
+_CatalogLimit = Annotated[StrictInt, Field(ge=1, le=100)]
 
 
 class _Params(BaseModel):
@@ -165,7 +170,7 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
     names = {item.id: item.name for item in integrations}
     standalone_id = integrations[0].id if integrations else ""
 
-    def search_catalog(query, integration_id=None):
+    def search_catalog(query, integration_id=None, offset=0, limit=20):
         words = query.casefold().split()
         matches = [({**op, "integration_id": target_id, "integration_name": names[target_id]} if architect else op)
                    for target_id, operations in catalog.items()
@@ -173,12 +178,17 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
                    for op in operations.values() if all(
                        word in f"{op['id']} {op['method']} {op['path']} {op['summary']}".casefold() for word in words
                    )]
-        return {"operations": matches[:20], "total": len(matches)}
+        page = matches[offset:offset + limit]
+        end = offset + len(page)
+        result = {"operations": page, "total": len(matches), "next_offset": end if end < len(matches) else None}
+        if len(json.dumps(result, allow_nan=False).encode()) > 256 * 1024:
+            raise ToolException("Catalog page exceeds 256 KiB; reduce limit or refine query. The full native catalog is unchanged.")
+        return result
 
     @tool
-    def search_custom_api_catalog(query: str = "") -> dict:
-        """Search documented operations, including availability and read-only flags."""
-        return search_catalog(query, standalone_id)
+    def search_custom_api_catalog(query: str = "", offset: _CatalogOffset = 0, limit: _CatalogLimit = 20) -> dict:
+        """Page through documented operations and availability flags; continue with next_offset and the same query."""
+        return search_catalog(query, standalone_id, offset, limit)
 
     def operation_request(integration_id, operation_id, runtime, arguments, *, change=False):
         name = "propose_custom_api_change" if change else "read_custom_api"
@@ -224,9 +234,10 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
 
     if architect:
         @tool("search_custom_api_catalog")
-        def root_search(query: str = "", integration_id: str | None = None) -> dict:
-            """Search opted-in custom API catalogs; optionally select one integration_id."""
-            return search_catalog(query, integration_id)
+        def root_search(query: str = "", integration_id: str | None = None,
+                        offset: _CatalogOffset = 0, limit: _CatalogLimit = 20) -> dict:
+            """Page through opted-in catalogs; optionally select integration_id and continue with next_offset."""
+            return search_catalog(query, integration_id, offset, limit)
 
         @tool("read_custom_api")
         def root_read(integration_id: str, operation_id: str, runtime: ToolRuntime,
@@ -242,6 +253,7 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
 
         search_custom_api_catalog, read_custom_api, propose_custom_api_change = root_search, root_read, root_change
 
+    search_custom_api_catalog.handle_tool_error = True
     return [search_custom_api_catalog, read_custom_api] + (
         [propose_custom_api_change] if any(op.can_change for item in integrations for op in item.operations) else []
     )

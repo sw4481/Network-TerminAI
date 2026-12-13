@@ -4,7 +4,7 @@ use super::{
     chat_cancellation, AppState, ApprovalDecision,
 };
 use crate::custom_integrations::{
-    import_openapi, ApprovalPreview, ReadBinding, Record, Runtime, CHANGE_APPROVAL_PREFIX,
+    import_openapi_documents, ApprovalPreview, ReadBinding, Record, Runtime, CHANGE_APPROVAL_PREFIX,
 };
 use parking_lot::Mutex;
 use rusqlite::OptionalExtension;
@@ -41,16 +41,18 @@ pub fn custom_integrations_list(state: State<'_, AppState>) -> Result<Vec<Record
 
 #[tauri::command]
 pub fn custom_integrations_build(documents: Vec<Value>) -> Result<Value, String> {
-    if documents.len() != 1 || documents[0].get("url").is_some() {
-        return Err("This initial slice imports one pasted OpenAPI 3 JSON document; URL and multi-source imports follow later".into());
-    }
-    let text = documents[0]["text"]
-        .as_str()
-        .ok_or("Paste an OpenAPI JSON document")?;
-    let definition = import_openapi(text)?;
+    let definition = import_openapi_documents(&documents)?;
     let count = definition["operations"].as_array().map_or(0, Vec::len);
+    let unsupported = definition["coverage"]["unsupported_operations"]
+        .as_u64()
+        .unwrap_or(0);
+    let coverage = if definition["coverage"]["complete"] == true {
+        "Complete supplied-source inventory"
+    } else {
+        "INCOMPLETE supplied-source inventory; inspect diagnostics"
+    };
     Ok(
-        json!({"reply": format!("Imported {count} documented operations without model or product API calls. Review supported reads before activation."),
+        json!({"reply": format!("{coverage}: {count} documented operations, {unsupported} unsupported. No model or product API calls were made. A connection test is not full API coverage proof. Review supported reads before activation."),
         "definition": definition, "questions": []}),
     )
 }
@@ -308,19 +310,9 @@ pub(crate) async fn run(
     let mut descriptors = Vec::new();
     let mut blocked_origins = HashSet::new();
     if architect {
+        blocked_origins = runtime.protected_origins()?;
         let records = runtime.list()?;
         for record in &records {
-            // Transport policy also excludes integrations not offered as tools this turn.
-            for definition in std::iter::once(&record.draft).chain(record.active.iter()) {
-                if let Some(servers) = definition["servers"].as_array() {
-                    for server in servers {
-                        let url =
-                            url::Url::parse(server.as_str().ok_or("Invalid stored API origin")?)
-                                .map_err(|_| "Invalid stored API origin")?;
-                        blocked_origins.insert(url.origin().ascii_serialization());
-                    }
-                }
-            }
             if record.enabled && record.architect_enabled {
                 let binding = runtime.bind_architect(&record.id, cancel.clone())?;
                 descriptors.push(runtime.descriptor(&binding)?);

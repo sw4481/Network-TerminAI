@@ -377,12 +377,12 @@ fn valid_name(value: &str) -> bool {
 }
 
 /// Scan tokens before serde_yaml can expand aliases. Scalar punctuation is literal.
-fn preflight(text: &str) -> Result<(), Diagnostic> {
+fn preflight(text: &str, max_bytes: usize) -> Result<(), Diagnostic> {
     use yaml_rust2::scanner::{Scanner, TokenType};
     ensure(
-        text.len() <= MAX_YAML_BYTES,
+        text.len() <= max_bytes,
         "yaml_limit",
-        "YAML document exceeds 256KiB",
+        format!("YAML document exceeds {max_bytes} bytes"),
         "",
     )?;
     let mut scanner = Scanner::new(text.chars());
@@ -482,7 +482,15 @@ impl<'de> Visitor<'de> for BoundedValue {
     }
 }
 pub fn parse_document<T: DeserializeOwned>(text: &str) -> Result<T, Diagnostic> {
-    preflight(text)?;
+    parse_document_with_limit(text, MAX_YAML_BYTES)
+}
+
+/// Same untrusted-data policy with a caller-owned byte budget; default remains 256KiB.
+pub fn parse_document_with_limit<T: DeserializeOwned>(
+    text: &str,
+    max_bytes: usize,
+) -> Result<T, Diagnostic> {
+    preflight(text, max_bytes)?;
     let mut documents = serde_yaml::Deserializer::from_str(text);
     let document = documents
         .next()

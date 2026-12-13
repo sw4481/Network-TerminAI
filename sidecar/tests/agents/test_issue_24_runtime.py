@@ -145,7 +145,7 @@ def test_root_routes_two_custom_ids_and_safe_builtin_through_real_parallel_graph
     for name in ("read_custom_api", "propose_custom_api_change"):
         assert set(schemas[name]["properties"]) == {"integration_id", "operation_id", "arguments"}
         assert set(schemas[name]["required"]) == {"integration_id", "operation_id"}
-    assert set(schemas["search_custom_api_catalog"]["properties"]) == {"query", "integration_id"}
+    assert set(schemas["search_custom_api_catalog"]["properties"]) == {"query", "integration_id", "offset", "limit"}
     catalog = next(m for m in model.observed if isinstance(m, ToolMessage) and m.name == "search_custom_api_catalog")
     operations = json.loads(catalog.content)["operations"]
     assert {(op["integration_id"], op["integration_name"]) for op in operations} == {("alpha", "Alpha API"), ("beta", "Beta API")}

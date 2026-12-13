@@ -366,6 +366,9 @@ impl Runtime {
 
     pub fn activate(&self, id: &str) -> Result<Record, String> {
         let (mut stored, old) = self.load(id)?;
+        if stored.record.draft["coverage"]["complete"] == false {
+            return Err("Import coverage is incomplete; resolve source/reference diagnostics before activation".into());
+        }
         let stamp = self.stamp(&stored, stored.record.revision)?;
         if stored.tested.as_ref() != Some(&stamp) {
             return Err(
@@ -507,6 +510,26 @@ impl Runtime {
                 })
             })
             .collect())
+    }
+
+    /// Only installed, executable native destinations constrain mixed built-in transport.
+    /// Draft candidates and unsupported templates must not poison unrelated active runs.
+    pub fn protected_origins(&self) -> Result<HashSet<String>, String> {
+        let mut origins = HashSet::new();
+        for record in self.list()? {
+            if let Some(active) = record.active {
+                if let Some(operations) = active["operations"].as_array() {
+                    for operation in operations {
+                        if let Some(id) = operation["id"].as_str() {
+                            if let Ok(url) = route(&active, id) {
+                                origins.insert(url.origin().ascii_serialization());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(origins)
     }
 
     pub fn bind(&self, id: &str) -> Result<ReadBinding, String> {
@@ -853,114 +876,16 @@ impl Runtime {
     }
 }
 
-/// Initial pasted-JSON importer. Inventory is never filtered by the user's task.
+#[path = "custom_integrations_import.rs"]
+mod importer;
+
+/// Compatibility entrypoint; inventory is never filtered by a task or model.
 pub fn import_openapi(text: &str) -> Result<Value, String> {
-    if text.len() > 2 * 1024 * 1024 {
-        return Err("Specification exceeds 2 MiB; coverage is incomplete".into());
-    }
-    let document: Value = serde_json::from_str(text).map_err(|_| {
-        "Paste a valid OpenAPI 3 JSON document; YAML and URL imports are not supported yet"
-    })?;
-    if !document["openapi"]
-        .as_str()
-        .is_some_and(|s| s.starts_with("3."))
-    {
-        return Err("This initial slice supports pasted OpenAPI 3 JSON only".into());
-    }
-    let schemes = &document["components"]["securitySchemes"];
-    let basic = document["security"]
-        .as_array()
-        .filter(|a| a.len() == 1)
-        .and_then(|a| a[0].as_object())
-        .filter(|o| o.len() == 1)
-        .and_then(|o| o.keys().next())
-        .is_some_and(|name| schemes[name]["type"] == "http" && schemes[name]["scheme"] == "basic");
-    let mut operations = Vec::new();
-    let mut warnings = Vec::new();
-    let mut test_operation = None;
-    let paths = document["paths"]
-        .as_object()
-        .ok_or("Specification needs a paths object")?;
-    for (path, item) in paths {
-        let item = item.as_object().ok_or("Invalid OpenAPI path item")?;
-        if item.contains_key("$ref") {
-            warnings.push(format!("Unresolved path reference: {path}"));
-        }
-        for (method, value) in item {
-            if ![
-                "get", "head", "post", "put", "patch", "delete", "options", "trace",
-            ]
-            .contains(&method.as_str())
-            {
-                continue;
-            }
-            let operation = value.as_object().ok_or("Invalid OpenAPI operation")?;
-            let id = operation
-                .get("operationId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("{method}_{path}"));
-            let mut parameters = item
-                .get("parameters")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            parameters.extend(
-                operation
-                    .get("parameters")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            let body = operation.get("requestBody").cloned().unwrap_or(Value::Null);
-            let reason = if !["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
-                Some("This HTTP method is not supported")
-            } else if !parameters.is_empty() {
-                Some("Parameterized operations require the later serialization slice")
-            } else if !body.is_null()
-                && (!body["content"]["application/json"].is_object() || has_reference(&body))
-            {
-                Some("Only inline application/json request bodies are supported")
-            } else if operation.contains_key("servers")
-                || operation.contains_key("security")
-                || item.contains_key("servers")
-            {
-                Some("Operation-specific server/security overrides need later catalog support")
-            } else if !basic {
-                Some("Only explicit global Basic authentication is supported in this slice")
-            } else {
-                None
-            };
-            let mut entry = json!({"id":id,"method":method.to_ascii_uppercase(),"path":path,
-                "summary":operation.get("summary").and_then(Value::as_str).unwrap_or(""),
-                "read_only":false,"parameters":parameters,"request_body":body});
-            if let Some(reason) = reason {
-                entry["unsupported_reason"] = json!(reason);
-            } else if test_operation.is_none() && method == "get" && body.is_null() {
-                test_operation = Some(id);
-            }
-            for key in ["servers", "security"] {
-                if let Some(value) = operation.get(key).or_else(|| item.get(key)) {
-                    entry[key] = value.clone();
-                }
-            }
-            operations.push(entry);
-        }
-    }
-    let servers = document["servers"]
-        .as_array()
-        .ok_or("Specify one explicit HTTPS API server")?
-        .iter()
-        .map(|s| s["url"].clone())
-        .collect::<Vec<_>>();
-    let definition = json!({"name":document["info"]["title"],
-        "description":document["info"]["description"].as_str().unwrap_or(""),
-        "instructions":"Use the structured catalog. Run explicitly reviewed reads; propose other supported operations for exact native user approval. Never retry an uncertain change without a new user request.",
-        "servers":servers,"auth":{"type":if basic { "basic" } else { "unsupported" }},
-        "fields":[],"operations":operations,"test_operation":test_operation,
-        "sources":["Pasted OpenAPI JSON"],"warnings":warnings});
-    validate_definition(&definition)?;
-    Ok(definition)
+    importer::import(text, "Pasted OpenAPI JSON/YAML")
+}
+
+pub fn import_openapi_documents(documents: &[Value]) -> Result<Value, String> {
+    importer::import_documents(documents)
 }
 
 fn validate_definition(value: &Value) -> Result<(), String> {
@@ -979,9 +904,15 @@ fn validate_definition(value: &Value) -> Result<(), String> {
     }
     let servers = value["servers"]
         .as_array()
-        .filter(|a| a.len() == 1)
-        .ok_or("This initial slice requires one explicit API server")?;
-    base_url(servers[0].as_str().ok_or("Invalid API server")?)?;
+        .ok_or("Invalid API server inventory")?;
+    if value.get("coverage").is_none() {
+        if servers.len() != 1 {
+            return Err("This initial slice requires one explicit API server".into());
+        }
+        base_url(servers[0].as_str().ok_or("Invalid API server")?)?;
+    } else if servers.iter().any(|s| !s.is_string()) {
+        return Err("API server inventory must contain strings".into());
+    }
     let auth = value["auth"]
         .as_object()
         .ok_or("Missing authentication declaration")?;
@@ -1000,7 +931,7 @@ fn validate_definition(value: &Value) -> Result<(), String> {
     }
     let operations = value["operations"]
         .as_array()
-        .filter(|a| !a.is_empty())
+        .filter(|a| !a.is_empty() || value["coverage"]["complete"] == false)
         .ok_or("Definition needs documented operations")?;
     let mut ids = HashSet::new();
     for operation in operations {
@@ -1019,6 +950,12 @@ fn validate_definition(value: &Value) -> Result<(), String> {
 }
 
 fn base_url(text: &str) -> Result<url::Url, String> {
+    if text
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || "{}\\".contains(c))
+    {
+        return Err("API server templates and ambiguous URL characters are unsupported".into());
+    }
     let url = url::Url::parse(text).map_err(|_| "Invalid API server URL")?;
     let secure = url.scheme() == "https";
     #[cfg(test)]
@@ -1050,27 +987,130 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
         .as_array()
         .and_then(|a| a.iter().find(|op| op["id"] == id))
         .ok_or("Unknown API operation")?;
+    if operation["operation_kind"] == "inbound" {
+        return Err(
+            "Callback/webhook inbound operations are inventoried, not executable outbound requests"
+                .into(),
+        );
+    }
+    if importer::has_operation_reference(&operation["documented_contract"])
+        || operation["effective_servers"]
+            .as_array()
+            .is_some_and(|servers| servers.iter().any(|server| server.get("$ref").is_some()))
+        || operation["diagnostics"].as_array().is_some_and(|items| {
+            items.iter().any(|d| {
+                !d.as_str()
+                    .is_some_and(|d| d.starts_with("Duplicate or invalid documented operationId"))
+            })
+        })
+    {
+        return Err(
+            "Unresolved or unsupported documented contract; inspect operation diagnostics".into(),
+        );
+    }
     if !["GET", "POST", "PUT", "PATCH", "DELETE"]
         .contains(&operation["method"].as_str().unwrap_or(""))
     {
         return Err("Unsupported HTTP method".into());
     }
-    if (!operation["parameters"].is_null()
+    if !operation["parameters"].is_null()
         && operation["parameters"]
             .as_array()
-            .is_none_or(|a| !a.is_empty()))
-        || operation.get("servers").is_some()
-        || operation.get("security").is_some()
+            .is_none_or(|a| !a.is_empty())
     {
-        return Err("Operation inputs or overrides require later catalog support".into());
+        return Err("Parameterized operations require the later serialization slice".into());
+    }
+    if let Some(servers) = operation.get("effective_servers") {
+        let contract = &operation["documented_contract"];
+        if contract
+            .get("servers")
+            .is_some_and(|declared| declared != servers)
+            || contract
+                .get("security")
+                .is_some_and(|declared| declared != &operation["effective_security"])
+            || contract
+                .get("requestBody")
+                .is_some_and(|declared| declared != &operation["request_body"])
+            || contract.get("parameters").is_some_and(|declared| {
+                declared
+                    .as_array()
+                    .is_none_or(|parameters| !parameters.is_empty())
+            })
+        {
+            return Err("Unsupported or inconsistent documented operation contract".into());
+        }
+        if !importer::basic_security(
+            &operation["effective_security"],
+            &operation["security_schemes"],
+        ) {
+            return Err("Only one explicit Basic authentication requirement is supported".into());
+        }
+    } else if operation.get("servers").is_some() || operation.get("security").is_some() {
+        return Err("Operation overrides require a resolved structured contract".into());
     }
     let body = &operation["request_body"];
-    if !body.is_null() && (!body["content"]["application/json"].is_object() || has_reference(body))
-    {
-        return Err(
-            "Only inline application/json request bodies are supported in this slice".into(),
-        );
+    if !body.is_null() {
+        let content = body["content"]
+            .as_object()
+            .filter(|content| content.len() == 1)
+            .ok_or("Only one application/json request media type is supported in this slice")?;
+        if !content
+            .get("application/json")
+            .is_some_and(Value::is_object)
+            || importer::has_body_reference(body)
+            || body["content"]["application/json"]
+                .get("encoding")
+                .is_some()
+        {
+            return Err("Only inline application/json request bodies without custom encoding are supported in this slice".into());
+        }
+        supported_json_schema(&body["content"]["application/json"]["schema"], 0)?;
     }
+    if operation["media_types"]["response"]
+        .as_array()
+        .is_some_and(|media| media.iter().any(|kind| kind != "application/json"))
+    {
+        return Err("Only JSON response media types are supported in this slice".into());
+    }
+    let target = operation_target(definition, operation)?;
+    if definition["operations"].as_array().is_some_and(|ops| {
+        ops.iter().any(|other| {
+            other["id"] != operation["id"]
+                && other["operation_kind"] != "inbound"
+                && other["method"] == operation["method"]
+                // Unescaped static paths must suffix the final path. Avoid reparsing
+                // every unrelated endpoint; encoded/non-ASCII forms use full comparison.
+                && other["path"].as_str().is_some_and(|path| {
+                    !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b))
+                        || target.path().ends_with(path)
+                })
+                && operation_target(definition, other).is_ok_and(|url| url == target)
+        })
+    }) {
+        return Err("Conflicting documented contracts for the same canonical outbound request; resolve before execution".into());
+    }
+    Ok(target)
+}
+
+/// The canonical destination used for conflict identity and by every executable route.
+fn operation_target(definition: &Value, operation: &Value) -> Result<url::Url, String> {
+    let server = if let Some(servers) = operation.get("effective_servers") {
+        let servers = servers.as_array().filter(|a| a.len() == 1).ok_or(
+            "Select one explicit operation server; multiple or unresolved servers are unsupported",
+        )?;
+        if servers[0].get("variables").is_some() {
+            return Err("Server variables require later contract support".into());
+        }
+        servers[0]["url"]
+            .as_str()
+            .ok_or("Missing operation server")?
+    } else {
+        let servers = definition["servers"]
+            .as_array()
+            .filter(|a| a.len() == 1)
+            .ok_or("Select one explicit API server")?;
+        servers[0].as_str().ok_or("Missing server")?
+    };
     let path = operation["path"].as_str().ok_or("Invalid operation path")?;
     if !path.starts_with('/')
         || path.starts_with("//")
@@ -1082,7 +1122,7 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
     {
         return Err("Only unambiguous static API paths are supported in this slice".into());
     }
-    let base = base_url(definition["servers"][0].as_str().ok_or("Missing server")?)?;
+    let base = base_url(server)?;
     let target = base_url(&format!("{}{}", base.as_str().trim_end_matches('/'), path))?;
     if target.origin() != base.origin() {
         return Err("Operation changes the approved API origin".into());
@@ -1090,12 +1130,74 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
     Ok(target)
 }
 
-fn has_reference(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => map.contains_key("$ref") || map.values().any(has_reference),
-        Value::Array(values) => values.iter().any(has_reference),
-        _ => false,
+/// Reject constraints the existing native body validator cannot enforce; never guess them away.
+fn supported_json_schema(schema: &Value, depth: usize) -> Result<(), String> {
+    if schema.is_null() {
+        return Ok(());
     }
+    let map = schema
+        .as_object()
+        .filter(|_| depth <= 16)
+        .ok_or("Unsupported JSON schema shape or depth")?;
+    for key in map.keys() {
+        if ![
+            "type",
+            "properties",
+            "required",
+            "enum",
+            "items",
+            "description",
+            "title",
+            "default",
+            "example",
+            "examples",
+            "deprecated",
+        ]
+        .contains(&key.as_str())
+            && !key.starts_with("x-")
+        {
+            return Err(format!(
+                "Unsupported JSON schema constraint {key}; retained for later contract support"
+            ));
+        }
+    }
+    if let Some(kind) = map.get("type") {
+        if !kind.as_str().is_some_and(|kind| {
+            [
+                "object", "array", "string", "boolean", "integer", "number", "null",
+            ]
+            .contains(&kind)
+        }) {
+            return Err("Unsupported JSON schema type".into());
+        }
+    }
+    if let Some(required) = map.get("required") {
+        if required
+            .as_array()
+            .is_none_or(|a| a.iter().any(|v| !v.is_string()))
+        {
+            return Err("Invalid JSON schema required list".into());
+        }
+    }
+    if map
+        .get("enum")
+        .is_some_and(|v| v.as_array().is_none_or(|a| a.is_empty()))
+    {
+        return Err("Invalid JSON schema enum".into());
+    }
+    if let Some(properties) = map.get("properties") {
+        for property in properties
+            .as_object()
+            .ok_or("Invalid JSON schema properties")?
+            .values()
+        {
+            supported_json_schema(property, depth + 1)?;
+        }
+    }
+    if let Some(items) = map.get("items") {
+        supported_json_schema(items, depth + 1)?;
+    }
+    Ok(())
 }
 
 fn operation<'a>(definition: &'a Value, id: &str) -> Result<&'a Value, String> {
@@ -1291,3 +1393,7 @@ mod issue_24_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_25_tests.rs"]
 mod issue_25_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_26_tests.rs"]
+mod issue_26_tests;
