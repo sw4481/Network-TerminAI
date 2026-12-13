@@ -834,7 +834,7 @@ export default function CustomIntegrationsSettingsTab() {
         <section className="ise-section" aria-label="Draft connection settings">
           <h3>Connection & credentials</h3>
           {credentialNotice && <p>{credentialNotice}</p>}
-          <p>For authenticated schemes, create and unlock an envelope in the Vault view. Public/None needs no credentials. Blank individual fields preserve only compatible stored values; authentication, origin, envelope or fixed-setting changes can require full re-entry. Saving connection/security changes disables execution until tested and activated again.</p>
+          <p>For authenticated schemes, create and unlock an envelope in the Vault view. Public/None needs no credentials. Blank individual fields preserve only compatible stored values; authentication, origin, envelope or fixed-setting changes can require full re-entry. Saving draft connection/security changes does not replace the installed connection. Test the draft and explicitly activate it. Clearing credentials, vault locking, rotation, or disabling can still revoke execution.</p>
           {authentication && <div>
             <p>Native credential status: {authentication.configured ? 'configured' : 'not configured'}. Connection test: {record?.tested ? 'passed for the saved configuration' : 'required before activation'}.</p>
             <p>API origins: {authentication.api_origins.join(', ') || 'No executable origin known.'}</p>
