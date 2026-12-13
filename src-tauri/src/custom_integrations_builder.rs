@@ -1041,7 +1041,7 @@ fn apply(
         questions.push(json!("Which documented service destination should be used? Supply an explicit server in the structured API specification."));
     }
     let auth_question="What authentication scheme is documented by this service? Provide the corresponding API specification.";
-    if stored.record.draft["auth"]["type"] == "unsupported"
+    if !super::auth::has_supported(&stored.record.draft)
         && !questions.iter().any(|q| q == auth_question)
     {
         if questions.len() >= 20 {
@@ -1215,7 +1215,13 @@ pub(super) fn source_fields(definition: &Value) -> Vec<Value> {
     let mut fields = BTreeMap::<String, Value>::new();
     let mut conflicts = HashSet::new();
     for op in definition["operations"].as_array().into_iter().flatten() {
+        if super::auth::carriers(definition, op).is_err() {
+            continue;
+        }
         for parameter in op["parameters"].as_array().into_iter().flatten() {
+            if super::auth::is_auth_parameter(definition, op, parameter) {
+                continue;
+            }
             let Some(mut field) = parameter_field(parameter) else {
                 continue;
             };
@@ -1246,12 +1252,16 @@ pub(super) fn operation_fields<'a>(
     definition: &'a Value,
     op: &Value,
 ) -> Result<Vec<&'a Value>, String> {
+    super::auth::carriers(definition, op)?;
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
     for parameter in op["parameters"]
         .as_array()
         .ok_or("Invalid operation parameters")?
     {
+        if super::auth::is_auth_parameter(definition, op, parameter) {
+            continue;
+        }
         let name = parameter["name"].as_str().ok_or("Missing parameter name")?;
         let normalized = if parameter["in"] == "header" {
             name.to_ascii_lowercase()

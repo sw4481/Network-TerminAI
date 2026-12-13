@@ -7,6 +7,9 @@
 }
 .custom-integration-fields textarea { resize: vertical; }
 .custom-integration-fields input[type='checkbox'] { width: 16px; height: 16px; }
+.custom-integration-fields legend { max-width: 100%; color: var(--text-primary); font-weight: 600; }
+.custom-integration-fields button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.custom-integration-auth-choice { display: grid; gap: .5rem; margin-block: .75rem; }
 .custom-integrations-tab :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .custom-integrations-tab h4 { margin: 1.5rem 0 .5rem; }
 .custom-integrations-tab pre { white-space: pre-wrap; overflow-wrap: anywhere; }

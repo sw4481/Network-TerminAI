@@ -114,6 +114,14 @@ pub fn custom_integrations_configure(
 }
 
 #[tauri::command]
+pub fn custom_integrations_clear_credentials(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Record, String> {
+    runtime(&state)?.clear_credentials(&id)
+}
+
+#[tauri::command]
 pub async fn custom_integrations_test(
     state: State<'_, AppState>,
     id: String,

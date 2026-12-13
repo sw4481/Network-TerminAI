@@ -832,6 +832,7 @@ pub fn run() {
             commands::custom_integrations::custom_integrations_builder_cancel,
             commands::custom_integrations::custom_integrations_save,
             commands::custom_integrations::custom_integrations_configure,
+            commands::custom_integrations::custom_integrations_clear_credentials,
             commands::custom_integrations::custom_integrations_test,
             commands::custom_integrations::custom_integrations_activate,
             commands::custom_integrations::custom_integrations_set_enabled,

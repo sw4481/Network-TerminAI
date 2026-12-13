@@ -49,7 +49,8 @@ describe('Custom Integrations UI seam (mock IPC)', () => {
     expect(screen.getByText('uploaded-api.json')).toBeInTheDocument();
     expect(screen.getByText('External references need review.')).toBeInTheDocument();
     expect(screen.getByText('Is this the right API?')).toBeInTheDocument();
-    expect(screen.getByLabelText('API key')).toHaveAttribute('type', 'password');
+    expect(screen.queryByLabelText('API key')).not.toBeInTheDocument();
+    expect(screen.getByText(/Save this imported draft.*native authentication choices/i)).toBeInTheDocument();
     expect(screen.getByLabelText('Tenant')).toBeRequired();
     expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
     await user.type(screen.getByLabelText('Request or revision'), 'Use the regional API');

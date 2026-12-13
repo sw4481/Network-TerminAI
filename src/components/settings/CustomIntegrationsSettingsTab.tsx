@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   customIntegrationsActivate, customIntegrationsBuild, customIntegrationsConfigure,
   customIntegrationsList, customIntegrationsSave, customIntegrationsSetEnabled,
-  customIntegrationsImport, customIntegrationsBuilderStatus, customIntegrationsBuilderCancel,
+  customIntegrationsImport, customIntegrationsBuilderStatus, customIntegrationsBuilderCancel, customIntegrationsClearCredentials,
   customIntegrationsTest, type CustomIntegrationDefinition, type CustomIntegrationRecord,
-  type IntegrationDocument, type IntegrationMessage, type CustomIntegrationScalar, type IntegrationBuilderJob, type IntegrationBuildResult, type IntegrationBuilderStatus,
+  type IntegrationDocument, type IntegrationMessage, type CustomIntegrationScalar, type IntegrationBuilderJob, type IntegrationBuildResult, type IntegrationBuilderStatus, type CustomIntegrationOAuth, type CustomIntegrationCa,
 } from '../../lib/customIntegrations';
 import { agentsList } from '../../lib/tauri';
 import { vault, type EnvelopeDto } from '../../lib/vault';
@@ -21,11 +21,16 @@ const authFields = {
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_DOCUMENT_BYTES = 8 * 1024 * 1024;
 const MAX_DOCUMENTS = 16;
+const MAX_CA_BYTES = 256 * 1024;
 const PAGE_SIZE = 100;
 const DEFAULT_BUILD_REQUEST = 'Create an agent for all documented REST operations in the supplied specifications; ask for missing details.';
 
 function builderPending(status: IntegrationBuilderStatus | undefined) {
   return status === 'running' || status === 'cleanup_pending';
+}
+
+function tokenOrigin(url: string) {
+  try { return new URL(url).origin; } catch { return 'Unresolved token origin'; }
 }
 
 function documentedServerUrls(servers: unknown): string[] {
@@ -46,6 +51,20 @@ function fieldValues(definition: CustomIntegrationDefinition, record?: CustomInt
     const value = typeof saved === 'string' || typeof saved === 'number' || typeof saved === 'boolean' ? saved : field.default;
     return value === undefined ? [] : [[key, value]];
   })) as Record<string, CustomIntegrationScalar>;
+}
+
+// Pending-input identity only; native configuration remains the realm authority.
+function credentialRealm(item: CustomIntegrationRecord | null) {
+  return JSON.stringify({
+    envelope: item?.values.vault_envelope_id, settings: item?.values.settings, choices: item?.values.auth,
+    servers: item?.draft.servers, legacyAuth: item?.draft.auth,
+    fields: item?.draft.fields.map(field => ({ ...field, label: undefined })),
+    operations: item?.draft.operations.map(operation => ({ id: operation.id, method: operation.method, path: operation.path,
+      servers: operation.effective_servers, security: operation.effective_security, schemes: operation.security_schemes })),
+    origins: item?.authentication?.api_origins,
+    schemes: item?.authentication?.schemes.map(scheme => ({ ...scheme, configured: undefined })),
+    alternatives: item?.authentication?.operations,
+  });
 }
 
 type BuilderOwner = {
@@ -71,6 +90,13 @@ export default function CustomIntegrationsSettingsTab() {
   const [values, setValues] = useState<Record<string, CustomIntegrationScalar>>({});
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [credentialNotice, setCredentialNotice] = useState('');
+  const [schemeCredentials, setSchemeCredentials] = useState<Record<string, Record<string, string>>>({});
+  const [authSelections, setAuthSelections] = useState<Record<string, number>>({});
+  const [oauth, setOauth] = useState<Record<string, CustomIntegrationOAuth>>({});
+  const [authenticationStale, setAuthenticationStale] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [caOrigin, setCaOrigin] = useState('');
+  const [caChanges, setCaChanges] = useState<Record<string, CustomIntegrationCa & { name?: string; bytes?: number }>>({});
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(true);
   const [builderJob, setBuilderJob] = useState<IntegrationBuilderJob | null>(null);
@@ -79,6 +105,7 @@ export default function CustomIntegrationsSettingsTab() {
   const jobs = useRef(new Map<string, BuilderOwner>());
   const recordCache = useRef<CustomIntegrationRecord[]>([]);
   const selection = useRef(0);
+  const editEpoch = useRef(0);
   const mounted = useRef(true);
   const generating = builderPending(builderJob?.status);
   const builderProgress = builderJob?.status === 'cleanup_pending'
@@ -86,6 +113,15 @@ export default function CustomIntegrationsSettingsTab() {
     : builderJob?.phase || 'Generating metadata…';
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const authentication = authenticationStale ? undefined : record?.authentication;
+  const selectedSchemeIds = new Set(authentication?.operations.flatMap(operation =>
+    operation.alternatives.find(alternative => alternative.index === authSelections[operation.id] && alternative.supported)?.scheme_ids ?? []) ?? []);
+  const selectedSchemes = authentication?.schemes.filter(scheme => selectedSchemeIds.has(scheme.id)) ?? [];
+  const selectedPublicAuthentication = selectedSchemes.length === 0 && authentication?.operations.some(operation =>
+    operation.alternatives.some(alternative => alternative.supported && alternative.scheme_ids.length === 0 && alternative.index === authSelections[operation.id]));
+  const authenticationUnavailable = authentication
+    ? !authentication.configured || authentication.requires_reentry || (selectedSchemes.length > 0 && !authentication.vault_unlocked)
+    : definition?.auth.type === 'unsupported';
   const baseDestinations = documentedServerUrls(definition?.servers);
   const destinations = [...new Set([...baseDestinations, ...(definition?.operations.flatMap(operation => documentedServerUrls(operation.effective_servers)) ?? [])])];
   const testOperations = definition?.operations.filter(operation =>
@@ -179,15 +215,29 @@ export default function CustomIntegrationsSettingsTab() {
     }
     return recordCache.current;
   }
-  async function refreshRecords() {
+  async function refreshRecords(stillRelevant = () => true) {
     const items = await customIntegrationsList();
-    return mounted.current ? cacheRecords(items) : [];
+    return mounted.current && stillRelevant() ? cacheRecords(items) : recordCache.current;
+  }
+  function restoreAuthentication(item: CustomIntegrationRecord | null) {
+    setAuthSelections(Object.fromEntries(item?.authentication?.operations.filter(operation => operation.selection !== null).map(operation => [operation.id, operation.selection!]) ?? []));
+    setOauth(Object.fromEntries(item?.authentication?.schemes.filter(scheme => scheme.oauth).map(scheme => {
+      const documented = scheme.oauth!;
+      const saved = item?.values.auth?.oauth?.[scheme.id];
+      const compatible = saved && documented.token_urls.includes(saved.token_url) && documented.client_auth.includes(saved.client_auth) && saved.scopes.every(scope => documented.scopes.includes(scope));
+      return [scheme.id, compatible ? { ...saved, scopes: [...saved.scopes] }
+        : { token_url: documented.token_url, client_auth: documented.client_auth[0] ?? 'basic', scopes: [], reviewed: false }];
+    }) ?? []));
+    setSchemeCredentials({}); setAuthenticationStale(false); setConfirmClear(false);
+    setCaOrigin(item?.authentication?.ca_origins[0] ?? ''); setCaChanges({});
   }
   function updateRecord(item: CustomIntegrationRecord) {
-    setRecord(cacheRecords([item]).find(saved => saved.id === item.id) ?? item);
+    const accepted = cacheRecords([item]).find(saved => saved.id === item.id) ?? item;
+    setRecord(accepted);
+    return accepted;
   }
   function showRecord(item: CustomIntegrationRecord | null) {
-    setRecord(item); setDefinition(item?.draft ?? null);
+    setRecord(item); setDefinition(item?.draft ?? null); restoreAuthentication(item);
     setEnvelopeId(typeof item?.values.vault_envelope_id === 'string' ? item.values.vault_envelope_id : '');
     setReviewed(Array.isArray(item?.values.reviewed_reads) ? item.values.reviewed_reads : []);
     setValues(item ? fieldValues(item.draft, item) : {}); setCredentials({}); setCredentialNotice('');
@@ -204,16 +254,30 @@ export default function CustomIntegrationsSettingsTab() {
   }
   function openRecord(id: string) {
     const version = ++selection.current;
-    showRecord(recordCache.current.find(item => item.id === id) ?? null);
-    void refreshRecords().then(items => {
+    const cached = recordCache.current.find(item => item.id === id) ?? null;
+    showRecord(cached);
+    const edits = editEpoch.current;
+    void refreshRecords(() => selection.current === version).then(items => {
       if (!mounted.current || selection.current !== version) return;
       const fresh = items.find(item => item.id === id);
       const owner = activeJob.current;
       if (fresh?.builder && owner?.recordId === id && fresh.builder.job_id === owner.jobId && !builderPending(fresh.builder.status)) {
         applyBuilderJob({ job_id: owner.jobId, status: fresh.builder.status, error: fresh.builder.error, record: fresh }, owner);
       } else if (fresh && (owner?.recordId === id || builderPending(fresh.builder?.status))) showRecord(fresh);
+      else if (fresh) {
+        if (editEpoch.current === edits) showRecord(fresh);
+        else {
+          setRecord(fresh);
+          if (credentialRealm(cached) !== credentialRealm(fresh) || (fresh.authentication?.requires_reentry && !cached?.authentication?.requires_reentry)) {
+            clearPendingCredentials(); setAuthenticationStale(true); setDirty(true);
+            setCredentialNotice('The credential realm changed externally; pending credentials were cleared. Reopen this integration to review native destinations/authentication, or save your draft for a new native review.');
+          }
+        }
+      }
     }).catch(() => {
-      if (mounted.current && selection.current === version && activeJob.current) setError('Could not refresh the running draft. Its job is still tracked; retry reopening it or check status.');
+      if (mounted.current && selection.current === version) setError(activeJob.current
+        ? 'Could not refresh the running draft. Its job is still tracked; retry reopening it or check status.'
+        : 'Could not refresh native authentication status. Pending inputs are unchanged; retry selecting this integration.');
     });
   }
   async function perform(work: () => Promise<void>) {
@@ -243,18 +307,52 @@ export default function CustomIntegrationsSettingsTab() {
       setUploads(current => [...current, ...documents]);
     });
   }
+  async function uploadPublicCa(file: File | undefined) {
+    if (!file || !authentication) return;
+    const version = selection.current;
+    const origin = caOrigin;
+    await perform(async () => {
+      if (!authentication.ca_origins.includes(origin)) throw new Error('Choose a native-known API or token origin before selecting a public CA.');
+      if (file.size > MAX_CA_BYTES) throw new Error('Server certificate files are limited to 256 KiB. Select a smaller certificate-only PEM file.');
+      const pem = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Could not read the public CA file. Reselect it and retry.'));
+        reader.onabort = () => reject(new Error('Public CA reading was cancelled. Reselect the file and retry.'));
+        reader.readAsText(file);
+      });
+      const bytes = new TextEncoder().encode(pem).byteLength;
+      if (bytes > MAX_CA_BYTES) throw new Error('Server certificate files are limited to 256 KiB of UTF-8 PEM text.');
+      const blocks = pem.match(/-----BEGIN [^-\r\n]+-----/g) ?? [];
+      if (blocks.length > 8) throw new Error('Use at most 8 public server certificates per origin.');
+      if (!blocks.length || blocks.some(block => block !== '-----BEGIN CERTIFICATE-----') || pem.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, '').trim()) {
+        throw new Error('Select public server certificates or a CA bundle only. Private keys, client-identity material and non-certificate PEM data are not accepted.');
+      }
+      if (!mounted.current || selection.current !== version) return;
+      setCaChanges(current => ({ ...current, [origin]: { origin, ca_pem: pem, name: file.name, bytes } })); setDirty(true);
+    });
+  }
   function builderDocuments(): IntegrationDocument[] {
     const structured = [...uploads, ...(docs.trim() ? [{ name: 'Pasted documentation', text: docs }] : [])];
     validateSources(structured.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
     return [...(url.trim() ? [{ url: url.trim() }] : []), ...structured];
   }
   function clearPendingCredentials() {
-    setCredentials({});
+    setCredentials({}); setSchemeCredentials({});
     setCredentialNotice('Re-enter any unsaved credentials before configuring this replaced draft. Stored active credentials remain in the vault; they were not copied.');
+  }
+  function invalidatePendingRealmCredentials() {
+    clearPendingCredentials();
+    setCredentialNotice('The credential realm changed. Re-enter unsaved credentials for the selected envelope and fixed settings; stored values are not refilled.');
+    setDirty(true);
+  }
+  function changeOAuth(id: string, patch: Partial<CustomIntegrationOAuth>) {
+    setOauth(current => ({ ...current, [id]: { ...current[id], ...patch, reviewed: false } }));
+    clearPendingCredentials(); setDirty(true);
   }
   function applyBuilderRecord(item: CustomIntegrationRecord) {
     item = cacheRecords([item]).find(saved => saved.id === item.id) ?? item;
-    setRecord(item); setDefinition(item.draft); clearPendingCredentials();
+    setRecord(item); setDefinition(item.draft); restoreAuthentication(item); clearPendingCredentials();
     if (activeJob.current) activeJob.current.recordId = item.id;
     setValues(current => ({ ...fieldValues(item.draft, item), ...current }));
     setReviewed(Array.isArray(item.values.reviewed_reads) ? item.values.reviewed_reads : []);
@@ -296,7 +394,7 @@ export default function CustomIntegrationsSettingsTab() {
   function applyImportedDefinition(result: IntegrationBuildResult) {
     setQuestions(result.questions);
     if (result.definition) {
-      setDefinition(result.definition); setValues(fieldValues(result.definition)); clearPendingCredentials();
+      setDefinition(result.definition); setValues(fieldValues(result.definition)); clearPendingCredentials(); setAuthenticationStale(true); setCaChanges({}); setCaOrigin('');
       setReviewed([]); setDirty(true); setOperationQuery(''); setOperationPage(0);
     }
   }
@@ -365,22 +463,50 @@ export default function CustomIntegrationsSettingsTab() {
   async function save() {
     await perform(async () => {
       if (!definition) return;
+      if (authentication?.operations.some(operation => operation.alternatives.some(alternative => alternative.supported) &&
+        !operation.alternatives.some(alternative => alternative.supported && alternative.index === authSelections[operation.id]))) {
+        throw new Error('Choose a supported documented authentication alternative for each applicable operation before configuring.');
+      }
+      if (selectedSchemes.some(scheme => scheme.type === 'oauth2' && (!oauth[scheme.id]?.reviewed || !scheme.oauth?.token_urls.includes(oauth[scheme.id].token_url)))) {
+        throw new Error('Review the documented OAuth token URL, origin, scopes and client authentication before saving credentials.');
+      }
       const reviewedDefinition = { ...definition, test_operation: testOperation, operations: definition.operations.map(operation => ({
         ...operation, read_only: reviewed.includes(operation.id),
       })) };
       let saved = await customIntegrationsSave(record?.id ?? null, reviewedDefinition);
-      updateRecord(saved);
-      if (envelopeId) {
+      saved = updateRecord(saved);
+      if (authenticationStale && saved.authentication) {
+        restoreAuthentication(saved); setDefinition(saved.draft); clearPendingCredentials(); setDirty(true);
+        setStatus('Draft saved. Review the native authentication choices and re-enter credentials before saving connection settings.');
+        return;
+      }
+      if (envelopeId || selectedPublicAuthentication) {
         const canonical = definition.fields.filter(field => !field.secret && field.source_id);
         const settings = Object.fromEntries(canonical.filter(field => Object.prototype.hasOwnProperty.call(values, field.source_id!)).map(field => [field.source_id!, values[field.source_id!]]));
         const legacyValues = Object.fromEntries(definition.fields.filter(field => !field.secret && !field.source_id && Object.prototype.hasOwnProperty.call(values, field.key)).map(field => [field.key, values[field.key]]));
+        const auth = authentication ? { selections: authSelections, oauth: Object.fromEntries(selectedSchemes.filter(scheme => scheme.type === 'oauth2').map(scheme => [scheme.id, oauth[scheme.id]])) } : undefined;
+        const privateFields = authentication ? { schemes: Object.fromEntries(selectedSchemes.flatMap(scheme => {
+          const fields = Object.fromEntries(Object.entries(schemeCredentials[scheme.id] ?? {}).filter(([, value]) => value !== ''));
+          return Object.keys(fields).length ? [[scheme.id, fields]] : [];
+        })) } : credentials;
+        const tls = Object.values(caChanges).map(change => change.clear ? { origin: change.origin, clear: true } : { origin: change.origin, ca_pem: change.ca_pem });
         saved = await customIntegrationsConfigure(saved.id, {
-          ...legacyValues, vault_envelope_id: envelopeId, reviewed_reads: reviewed, ...(canonical.length ? { settings } : {}),
-        }, credentials);
-        updateRecord(saved); setCredentials({});
+          ...legacyValues, ...(envelopeId ? { vault_envelope_id: envelopeId } : {}), reviewed_reads: reviewed,
+          ...(canonical.length ? { settings } : {}), ...(auth ? { auth } : {}), ...(tls.length ? { tls } : {}),
+        }, privateFields);
+        saved = updateRecord(saved); setCredentials({}); setSchemeCredentials({});
+        if (saved.authentication) { restoreAuthentication(saved); setDefinition(saved.draft); }
       }
       setDirty(false); setCredentialNotice('');
       setStatus(saved.configured ? 'Draft and encrypted connection settings saved. Run the connection test next.' : 'Inactive draft saved. Configure an unlocked vault and reviewed read before testing.');
+    });
+  }
+  async function clearStoredCredentials() {
+    if (!record || generating) return;
+    await perform(async () => {
+      const saved = updateRecord(await customIntegrationsClearCredentials(record.id));
+      restoreAuthentication(saved); setAuthenticationStale(authenticationStale); setCredentials({}); setSchemeCredentials({}); setDirty(true);
+      setStatus('Stored credentials cleared; this integration and Network Architect are disabled. No remote rollback was performed.');
     });
   }
   async function test() {
@@ -418,14 +544,16 @@ export default function CustomIntegrationsSettingsTab() {
   }
 
   return (
-    <div className="ise-tab custom-integrations-tab">
+    <div className="ise-tab custom-integrations-tab" onChangeCapture={() => { editEpoch.current++; }} onClickCapture={event => {
+      if ((event.target as Element).closest?.('button')) editEpoch.current++;
+    }}>
       <header className="ise-header">
         <h2>Custom Integrations</h2>
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
       <p>Import OpenAPI and Swagger catalogs from JSON or YAML files and pasted text. Import inventories documented operations; it does not prove every API can execute.</p>
-      <p>Native execution currently supports Basic authentication and static GET, POST, PUT, PATCH, DELETE operations with JSON bodies. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
-      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. URL imports, other authentication, path/server templates, nested parameters, and form/file uploads follow later.</p>
+      <p>Native execution supports documented public/None, Basic, API-key header/query, bearer, and OAuth2 client-credentials authentication, plus static GET, POST, PUT, PATCH, DELETE operations with JSON bodies. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
+      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. URL imports, path/server templates, nested parameters, and form/file uploads follow later. Interactive OAuth, mTLS, and custom signing remain unsupported.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations
@@ -480,8 +608,8 @@ export default function CustomIntegrationsSettingsTab() {
           <p>{record?.enabled ? 'An active version is installed. Connection changes require a new test and activation.' : 'Inactive draft. Review destinations and coverage before activation.'}</p>
           <h4>API destinations</h4>
           <ul aria-label="API destinations">{destinations.map(server => <li key={server}><code>{server}</code></li>)}</ul>
-          <p>Authentication: {definition.auth.type}</p>
-          {definition.auth.type === 'unsupported' && <p>Unsupported authentication contract. The catalog is retained for review, not treated as unauthenticated execution.</p>}
+          <p>Authentication: {authentication ? 'native operation security alternatives' : definition.auth.type}</p>
+          {!authentication && definition.auth.type === 'unsupported' && <p>Unsupported authentication contract. The catalog is retained for review, not treated as unauthenticated execution.</p>}
           {definition.auth.token_url && <p>Token URL: <code>{definition.auth.token_url}</code></p>}
           {definition.coverage ? <p className="custom-integration-coverage">
             <strong>{definition.coverage.complete ? 'Inventory enumeration complete' : 'Incomplete inventory coverage'}</strong>
@@ -498,19 +626,32 @@ export default function CustomIntegrationsSettingsTab() {
             {visibleOperations.map((operation, index) => {
               const targets = operation.effective_servers === undefined ? baseDestinations : documentedServerUrls(operation.effective_servers);
               const destinationLabel = destinations.length > 1 || !targets.length ? ` — ${targets.join(', ') || 'destination unresolved'}` : '';
+              const security = authentication?.operations.find(item => item.id === operation.id);
               return <li key={`${operation.id}:${page * PAGE_SIZE + index}`}>
               <code>{operation.method} {operation.path}</code> — {operation.summary || operation.id}
               {destinations.length > 1 && targets.length > 0 && <p>Documented destination: <code>{targets.join(', ')}</code></p>}
               {!targets.length && <p>Documented destination unavailable; inspect operation diagnostics before reviewing access.</p>}
+              {security && <label className="custom-integration-auth-choice">Documented authentication alternative
+                <select aria-label={`Authentication for ${operation.method} ${operation.path} (${operation.id})`} disabled={busy || generating} value={authSelections[operation.id] ?? ''} onChange={event => {
+                  const selected = event.target.value;
+                  setAuthSelections(current => { const next = { ...current }; if (selected === '') delete next[operation.id]; else next[operation.id] = Number(selected); return next; });
+                  clearPendingCredentials(); setOauth(current => Object.fromEntries(Object.entries(current).map(([id, config]) => [id, { ...config, reviewed: false }]))); setDirty(true);
+                }}>
+                  <option value="">Choose a documented security alternative</option>
+                  {security.alternatives.map(alternative => <option key={alternative.index} value={alternative.index} disabled={!alternative.supported}>
+                    {alternative.scheme_ids.join(' + ') || 'Public / no credentials'}{alternative.supported ? '' : ` — ${alternative.reason || 'Unsupported'}`}
+                  </option>)}
+                </select>
+              </label>}
               {['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason ? <label className="ise-checkbox-label">
-                <input type="checkbox" disabled={busy || generating || definition.auth.type === 'unsupported' || !targets.length} checked={reviewed.includes(operation.id)} onChange={event => {
+                <input type="checkbox" disabled={busy || generating || (!authentication && definition.auth.type === 'unsupported') || !targets.length} checked={reviewed.includes(operation.id)} onChange={event => {
                   const next = event.target.checked ? [...reviewed, operation.id] : reviewed.filter(id => id !== operation.id);
                   setReviewed(next);
                   setDefinition({ ...definition, test_operation: next.includes(definition.test_operation ?? '') ? definition.test_operation : null });
                   setDirty(true);
                 }} />I reviewed {operation.method} {operation.path} as non-mutating{destinationLabel}
               </label> : null}
-              <p>{operation.unsupported_reason ?? (definition.auth.type === 'unsupported' ? 'Unsupported authentication — execution is unavailable.' : ['GET', 'POST'].includes(operation.method) && reviewed.includes(operation.id)
+              <p>{operation.unsupported_reason ?? (!authentication && definition.auth.type === 'unsupported' ? 'Unsupported authentication — execution is unavailable.' : ['GET', 'POST'].includes(operation.method) && reviewed.includes(operation.id)
                 ? 'Reviewed non-mutating read — no change approval required.' : 'Approval required — review the exact request before execution.')}</p>
               <details><summary>Operation details and source evidence</summary>
                 <pre aria-label="Operation contract and evidence">{JSON.stringify(operation, null, 2)}</pre>
@@ -531,7 +672,14 @@ export default function CustomIntegrationsSettingsTab() {
         <section className="ise-section" aria-label="Draft connection settings">
           <h3>Connection & credentials</h3>
           {credentialNotice && <p>{credentialNotice}</p>}
-          <p>Create and unlock an envelope in the app’s Vault view first. Credentials are stored separately; blank fields preserve an existing pair. Saving connection changes disables execution until tested and activated again.</p>
+          <p>For authenticated schemes, create and unlock an envelope in the Vault view. Public/None needs no credentials. Blank individual fields preserve only compatible stored values; authentication, origin, envelope or fixed-setting changes can require full re-entry. Saving connection/security changes disables execution until tested and activated again.</p>
+          {authentication && <div>
+            <p>Native credential status: {authentication.configured ? 'configured' : 'not configured'}. Connection test: {record?.tested ? 'passed for the saved configuration' : 'required before activation'}.</p>
+            <p>API origins: {authentication.api_origins.join(', ') || 'No executable origin known.'}</p>
+            {!authentication.vault_unlocked && selectedSchemes.length > 0 && <p>Vault locked. Open the Vault view, unlock the selected envelope, then retry saving or testing. Stored secrets are never displayed.</p>}
+            {authentication.requires_reentry && <p>Credential re-entry required: {authentication.reentry_reason || 'The authentication or destination context changed.'}</p>}
+            {authentication.schemes.some(scheme => !scheme.supported) && <ul aria-label="Unsupported authentication schemes">{authentication.schemes.filter(scheme => !scheme.supported).map(scheme => <li key={scheme.id}>{scheme.id}: {scheme.reason || 'Unsupported authentication; no anonymous fallback.'}</li>)}</ul>}
+          </div>}
           <p>Connection tests send no per-call arguments. Only native-verified fixed scalar header/query settings may come from saved configuration. Unmanaged parameters or required request bodies cannot be connection tests, even when reviewed as non-mutating.</p>
           <fieldset className="custom-integration-fields" disabled={busy || generating}>
             <label>Connection test operation<select aria-label="Connection test operation" value={testOperation ?? ''} onChange={event => {
@@ -540,15 +688,19 @@ export default function CustomIntegrationsSettingsTab() {
               <option value="">Select a reviewed read</option>
               {testOperations.map(operation => <option key={operation.id} value={operation.id}>{operation.method} {operation.path}</option>)}
             </select></label>
-            <label>Vault envelope<select aria-label="Vault envelope" value={envelopeId} onChange={event => { setEnvelopeId(event.target.value); setDirty(true); }}>
+            <label>Vault envelope<select aria-label="Vault envelope" value={envelopeId} onChange={event => {
+              if (event.target.value === envelopeId) return;
+              setEnvelopeId(event.target.value); invalidatePendingRealmCredentials();
+            }}>
               <option value="">Select an unlocked envelope</option>
               {envelopes.map(envelope => <option key={envelope.id} value={envelope.id}>{envelope.name}</option>)}
             </select></label>
             {definition.fields.filter(field => !field.secret).map(field => {
               const key = field.source_id ?? field.key;
               const change = (value: CustomIntegrationScalar | undefined) => {
+                if (Object.is(values[key], value)) return;
                 setValues(current => { const next = { ...current }; if (value === undefined) delete next[key]; else next[key] = value; return next; });
-                setDirty(true);
+                invalidatePendingRealmCredentials();
               };
               return <div key={key}>
                 <label>{field.label}
@@ -565,10 +717,65 @@ export default function CustomIntegrationsSettingsTab() {
                 {field.schema !== undefined && <details><summary>Documented constraints for {field.label}</summary><pre>{JSON.stringify({ schema: field.schema, default: field.default, enum: field.enum }, null, 2)}</pre></details>}
               </div>;
             })}
-            {[...(authFields[definition.auth.type] ?? []), ...definition.fields.filter(field => field.secret).map(field => [field.key, field.label])].map(([key, label]) => <label key={key}>{label}
-              <input type="password" autoComplete="off" value={credentials[key] ?? ''} onChange={event => { setCredentials({ ...credentials, [key]: event.target.value }); setDirty(true); }} />
-            </label>)}
+            {authenticationStale ? <p>Save this imported draft to review its native authentication choices before entering credentials.</p>
+              : authentication ? selectedSchemes.map(scheme => <fieldset key={scheme.id} className="custom-integration-fields" aria-label={`Credentials for ${scheme.id}`} disabled={!scheme.supported}>
+                <legend>{scheme.id} — {scheme.type}</legend>
+                {scheme.location && scheme.name && <p>Native binding: {scheme.location} {scheme.name}</p>}
+                <p>{scheme.configured ? 'Stored credentials configured; values are never returned.' : 'Credentials not configured.'}</p>
+                {!scheme.supported && <p>{scheme.reason || 'Unsupported authentication scheme.'}</p>}
+                {scheme.oauth && oauth[scheme.id] && <>
+                  <label>OAuth token URL<select value={oauth[scheme.id].token_url} onChange={event => changeOAuth(scheme.id, { token_url: event.target.value })}>
+                    {scheme.oauth.token_urls.map(url => <option key={url} value={url}>{url}</option>)}
+                  </select></label>
+                  <p>Token origin: {tokenOrigin(oauth[scheme.id].token_url)}</p>
+                  <label>OAuth client authentication<select value={oauth[scheme.id].client_auth} onChange={event => changeOAuth(scheme.id, { client_auth: event.target.value as 'basic' | 'form' })}>
+                    {scheme.oauth.client_auth.map(mode => <option key={mode} value={mode}>{mode === 'basic' ? 'HTTP Basic' : 'Form body'}</option>)}
+                  </select></label>
+                  <p>Requested scopes — documented choices only:</p>
+                  {scheme.oauth.scopes.map(scope => <label key={scope} className="ise-checkbox-label">
+                    <input type="checkbox" checked={oauth[scheme.id].scopes.includes(scope)} onChange={event => changeOAuth(scheme.id, { scopes: event.target.checked ? [...oauth[scheme.id].scopes, scope] : oauth[scheme.id].scopes.filter(value => value !== scope) })} />Scope {scope}
+                  </label>)}
+                  <label className="ise-checkbox-label"><input type="checkbox" checked={oauth[scheme.id].reviewed} onChange={event => { const reviewed = event.target.checked; setOauth(current => ({ ...current, [scheme.id]: { ...current[scheme.id], reviewed } })); setDirty(true); }} />I reviewed the token URL, origin, scopes and client authentication</label>
+                </>}
+                {scheme.fields.map(field => <label key={field.name}>{field.label}
+                  <input type="password" autoComplete="off" value={schemeCredentials[scheme.id]?.[field.name] ?? ''} placeholder="Blank preserves a compatible stored field" onChange={event => {
+                    const value = event.target.value;
+                    setSchemeCredentials(current => ({ ...current, [scheme.id]: { ...current[scheme.id], [field.name]: value } })); setDirty(true);
+                  }} />
+                </label>)}
+              </fieldset>)
+                : [...(authFields[definition.auth.type] ?? []), ...definition.fields.filter(field => field.secret).map(field => [field.key, field.label])].map(([key, label]) => <label key={key}>{label}
+                  <input type="password" autoComplete="off" value={credentials[key] ?? ''} onChange={event => { setCredentials({ ...credentials, [key]: event.target.value }); setDirty(true); }} />
+                </label>)}
+            {authentication && <fieldset className="custom-integration-fields" aria-label="Trusted server certificates">
+              <legend>Trusted server certificate / CA bundle</legend>
+              <p>Optional public server certificates or CA bundle in PEM: 256 KiB and at most 8 certificates per origin. This adds server trust only, never a client identity or mTLS; private keys are rejected. Trust applies only to the exact selected origin, not other API or token origins. Native TLS still validates the server chain, hostname and usage; system trust remains enabled.</p>
+              <label>Certificate trust origin<select value={caOrigin} onChange={event => setCaOrigin(event.target.value)}>
+                {!authentication.ca_origins.length && <option value="">No native-known origin available</option>}
+                {authentication.ca_origins.map(origin => <option key={origin} value={origin}>{origin}</option>)}
+              </select></label>
+              <label>Trusted server certificate / CA bundle file<input type="file" accept=".pem,.crt,application/x-pem-file" disabled={!authentication.ca_origins.includes(caOrigin)} onChange={event => {
+                const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void uploadPublicCa(file);
+              }} /></label>
+              {authentication.tls.length ? <ul aria-label="Configured server trust">{authentication.tls.map(ca => <li key={ca.origin}>
+                <span>{ca.origin} — trusted server certificates configured.</span>{' '}
+                <button type="button" className="ise-btn-secondary" disabled={Boolean(caChanges[ca.origin]?.clear)} onClick={() => { setCaChanges(current => ({ ...current, [ca.origin]: { origin: ca.origin, clear: true } })); setDirty(true); }}>Remove trust for {ca.origin}</button>
+              </li>)}</ul> : <p>No server certificate trust overrides configured.</p>}
+              {Object.keys(caChanges).length > 0 && <ul aria-label="Pending server trust changes">{Object.values(caChanges).map(change => <li key={change.origin}>
+                <span>{change.origin} — {change.clear ? 'removal pending; save to apply' : `${change.name} (${change.bytes} bytes), pending save`}</span>{' '}
+                <button type="button" className="ise-btn-secondary" onClick={() => setCaChanges(current => { const next = { ...current }; delete next[change.origin]; return next; })}>Discard trust change for {change.origin}</button>
+              </li>)}</ul>}
+            </fieldset>}
           </fieldset>
+          {record?.authentication && (record.authentication.requires_reentry || record.authentication.schemes.some(scheme => scheme.configured)) && (confirmClear
+            ? <fieldset className="custom-integration-fields" aria-label="Confirm credential removal" disabled={busy}>
+              <p>Clear stored credentials for {record.draft.name}? This will disable this integration and Network Architect access, revoke pending requests, and remove stored credential fields. It does not undo remote operations.</p>
+              <div className="custom-integration-pages">
+                <button type="button" className="ise-btn-secondary" onClick={() => setConfirmClear(false)}>Keep credentials</button>
+                <button type="button" className="ise-btn-secondary" onClick={() => void clearStoredCredentials()}>Clear credentials and disable integration</button>
+              </div>
+            </fieldset>
+            : <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => setConfirmClear(true)}>Clear stored credentials…</button>)}
           {record && <>
             <label className="ise-checkbox-label">
               <input type="checkbox" checked={record.architect_enabled ?? false} disabled={busy || generating || !record.enabled || !record.active}
@@ -580,8 +787,8 @@ export default function CustomIntegrationsSettingsTab() {
           </>}
           <div className="ise-actions">
             <button className="ise-btn-secondary" disabled={busy || generating} onClick={() => void save()}>Save draft</button>
-            <button className="ise-btn-secondary" disabled={busy || generating || dirty || !record?.configured || !testOperation || definition.auth.type === 'unsupported'} onClick={() => void test()}>Test connection</button>
-            <button className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || record.enabled || !testOperation || definition.auth.type === 'unsupported' || definition.coverage?.complete === false} onClick={() => void activate()}>Activate</button>
+            <button className="ise-btn-secondary" disabled={busy || generating || dirty || !record?.configured || !testOperation || authenticationUnavailable} onClick={() => void test()}>Test connection</button>
+            <button className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || record.enabled || !testOperation || authenticationUnavailable || definition.coverage?.complete === false} onClick={() => void activate()}>Activate</button>
             {record?.enabled && <button className="ise-btn-secondary" disabled={busy} onClick={() => void disable()}>Disable integration</button>}
           </div>
           {definition.coverage?.complete === false && <p>Resolve inventory diagnostics such as unresolved references, cycles, or conflicts, then reimport before activation. A successful health test does not complete the inventory.</p>}

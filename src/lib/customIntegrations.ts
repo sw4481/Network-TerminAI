@@ -1,7 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type CustomIntegrationScalar = string | number | boolean;
-export type CustomIntegrationValues = Record<string, CustomIntegrationScalar | string[] | Record<string, CustomIntegrationScalar>>;
+export type CustomIntegrationOAuth = { token_url: string; client_auth: 'basic' | 'form'; scopes: string[]; reviewed: boolean };
+export type CustomIntegrationCa = { origin: string; ca_pem?: string; clear?: boolean };
+export type CustomIntegrationValues = Record<string, unknown> & {
+  vault_envelope_id?: string; reviewed_reads?: string[]; settings?: Record<string, CustomIntegrationScalar>;
+  auth?: { selections: Record<string, number>; oauth: Record<string, CustomIntegrationOAuth> }; tls?: CustomIntegrationCa[];
+};
+export type CustomIntegrationCredentials = Record<string, string> | { schemes: Record<string, Record<string, string>> };
+export type CustomIntegrationAuthentication = {
+  schemes: { id: string; type: 'basic' | 'api_key' | 'bearer' | 'oauth2' | 'unsupported'; supported: boolean; configured: boolean;
+    reason: string | null; fields: { name: string; label: string }[]; name?: string; location?: 'header' | 'query';
+    oauth?: { token_url: string; token_urls: string[]; scopes: string[]; client_auth: ('basic' | 'form')[] } }[];
+  operations: { id: string; selection: number | null; alternatives: { index: number; scheme_ids: string[];
+    scopes: Record<string, string[]>; supported: boolean; reason: string | null }[] }[];
+  api_origins: string[]; ca_origins: string[]; configured: boolean; vault_unlocked: boolean;
+  requires_reentry: boolean; reentry_reason: string | null; tls: { origin: string; configured: boolean }[];
+};
 export type CustomIntegrationField = {
   key: string; source_id?: string; label: string; required?: boolean; secret?: boolean;
   type?: 'string' | 'integer' | 'number' | 'boolean'; schema?: unknown; operation_ids?: string[];
@@ -34,6 +49,7 @@ export type CustomIntegrationRecord = {
   id: string; draft: CustomIntegrationDefinition; active: CustomIntegrationDefinition | null;
   values: CustomIntegrationValues; configured: boolean; tested: boolean;
   enabled: boolean; architect_enabled: boolean; revision: number;
+  authentication?: CustomIntegrationAuthentication;
   builder?: { messages: IntegrationMessage[]; documents: IntegrationDocument[]; questions: string[];
     job_id: string; status: IntegrationBuilderStatus; phase?: string | null; cleanup_error?: string | null; error?: string; generation: number };
 };
@@ -71,8 +87,10 @@ export const customIntegrationsBuilderCancel = (jobId: string) =>
   invoke<IntegrationBuilderJob>('custom_integrations_builder_cancel', { jobId });
 export const customIntegrationsSave = (id: string | null, definition: CustomIntegrationDefinition) =>
   invoke<CustomIntegrationRecord>('custom_integrations_save', { id, definition });
-export const customIntegrationsConfigure = (id: string, values: CustomIntegrationValues, credentials: Record<string, string>) =>
+export const customIntegrationsConfigure = (id: string, values: CustomIntegrationValues, credentials: CustomIntegrationCredentials) =>
   invoke<CustomIntegrationRecord>('custom_integrations_configure', { id, values, credentials });
+export const customIntegrationsClearCredentials = (id: string) =>
+  invoke<CustomIntegrationRecord>('custom_integrations_clear_credentials', { id });
 export const customIntegrationsTest = (id: string) =>
   invoke<{ ok: boolean; message: string }>('custom_integrations_test', { id });
 export const customIntegrationsActivate = (id: string) =>

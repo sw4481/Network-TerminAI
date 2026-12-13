@@ -226,8 +226,14 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Create service B metadata' } });
     await userEvent.click(screen.getByRole('button', { name: mode === 'import' ? 'Import catalog' : 'Revise draft' }));
     await screen.findByRole('heading', { name: 'Service B' });
-    expect(screen.getByLabelText('Username')).toHaveValue('');
-    expect(screen.getByLabelText('Password')).toHaveValue('');
+    if (mode === 'import') {
+      expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+      expect(screen.getByText(/Save this imported draft.*native authentication choices/i)).toBeInTheDocument();
+    } else {
+      expect(screen.getByLabelText('Username')).toHaveValue('');
+      expect(screen.getByLabelText('Password')).toHaveValue('');
+    }
     expect(screen.getByText(/Re-enter.*unsaved credentials/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];

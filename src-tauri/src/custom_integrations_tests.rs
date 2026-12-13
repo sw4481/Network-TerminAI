@@ -86,8 +86,32 @@ async fn basic_credentials_enable_only_an_explicitly_tested_and_reviewed_read() 
         json!({"devices":["lab-switch"],"[REDACTED]":"password-key","encoded:[REDACTED]":"encoded-key","nested":{"echo":"[REDACTED]"}})
     );
     assert!(rt.read(&binding, "delete", json!({})).await.is_err());
-    let public = serde_json::to_string(&rt.list().unwrap()).unwrap();
-    assert!(!public.contains("sample-secret") && !public.contains("\"username\""));
+    let records = rt.list().unwrap();
+    let public = serde_json::to_string(&records).unwrap();
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    assert!(
+        !public.contains("sample-secret")
+            && !public.contains("\"username\":\"lab\"")
+            && !public.contains(&STANDARD.encode("lab:sample-secret"))
+            && !public.contains("secret_id")
+    );
+    for record in &records {
+        for data in [&record.values, &record.draft] {
+            assert!(
+                data.get("credentials").is_none()
+                    && data.get("username").is_none()
+                    && data.get("password").is_none()
+            );
+        }
+        let fields = record.authentication["schemes"][0]["fields"]
+            .as_array()
+            .unwrap();
+        assert!(fields.iter().any(|field| field["name"] == "username"));
+        assert!(fields
+            .iter()
+            .all(|field| field.get("value").is_none() && field.get("default").is_none()));
+        assert_eq!(record.authentication["schemes"][0]["configured"], true);
+    }
     rt.set_enabled(&record.id, false).unwrap();
     rt.activate(&record.id).unwrap();
     assert!(
@@ -402,8 +426,7 @@ fn pasted_openapi_inventories_every_operation_without_granting_read_authority() 
             .is_string()
     );
     assert!(
-        operations.iter().find(|op| op["id"] == "delete").unwrap()["unsupported_reason"]
-            .is_null()
+        operations.iter().find(|op| op["id"] == "delete").unwrap()["unsupported_reason"].is_null()
     );
     let rt = runtime();
     assert!(!rt.save(None, draft).unwrap().enabled);

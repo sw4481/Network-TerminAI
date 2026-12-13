@@ -578,7 +578,11 @@ pub fn import(text: &str, source: &str) -> Result<Value, String> {
                     .cloned()
                     .unwrap_or_else(|| servers.clone())
             };
-            let effective_security = op.get("security").unwrap_or(&document["security"]).clone();
+            let effective_security = op
+                .get("security")
+                .or_else(|| document.get("security"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
             let parameters = parameters(&item, op, &mut diagnostics);
             let request_body = op.get("requestBody").cloned().unwrap_or(Value::Null);
             let request_media = if swagger {
