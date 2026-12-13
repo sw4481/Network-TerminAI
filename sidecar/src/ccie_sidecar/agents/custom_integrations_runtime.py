@@ -5,7 +5,7 @@ import json
 import threading
 from ipaddress import IPv4Address
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Literal
 from uuid import UUID, uuid5
 from urllib.parse import urlsplit
 
@@ -37,6 +37,15 @@ class _Operation(_Params):
     can_change: StrictBool = False
     parameters: list[dict] = Field(default_factory=list)
     request_body: JsonValue = None
+    unsupported_reason: StrictStr | None = None
+
+
+class _FileHandle(_Params):
+    id: StrictStr = Field(pattern=r"^native-file-[0-9a-f-]{36}$")
+    filename: StrictStr = Field(min_length=1, max_length=240)
+    sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    size: StrictInt = Field(ge=0, le=256 * 1024)
+    expires_at_ms: StrictInt = Field(ge=0)
 
 
 class _Arguments(_Params):
@@ -44,6 +53,7 @@ class _Arguments(_Params):
     query: dict[str, JsonValue] = Field(default_factory=dict)
     headers: dict[str, JsonValue] = Field(default_factory=dict)
     body: JsonValue = None
+    content_type: Literal["application/json", "application/x-www-form-urlencoded", "multipart/form-data"] | None = None
 
 
 class _Integration(_Params):
@@ -52,6 +62,8 @@ class _Integration(_Params):
     name: StrictStr = Field(min_length=1)
     instructions: StrictStr
     operations: list[_Operation]
+    files: list[_FileHandle] = Field(default_factory=list, max_length=8)
+    serialization: StrictStr = Field(default="", max_length=2048)
 
 
 class _Turn(_Params):
@@ -166,7 +178,8 @@ _LOCK = threading.Lock()
 
 
 def _tools(integrations: list[_Integration], thread_id: str, *, architect=False):
-    catalog = {item.id: {op.id: op.model_dump() for op in item.operations} for item in integrations}
+    catalog = {item.id: {op.id: op.model_dump(exclude={"unsupported_reason"} if op.unsupported_reason is None else set())
+                         for op in item.operations} for item in integrations}
     names = {item.id: item.name for item in integrations}
     standalone_id = integrations[0].id if integrations else ""
 
@@ -181,6 +194,15 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
         page = matches[offset:offset + limit]
         end = offset + len(page)
         result = {"operations": page, "total": len(matches), "next_offset": end if end < len(matches) else None}
+        # Metadata is native-owned data, never filesystem or transport authority.
+        files = [({**file.model_dump(), "integration_id": item.id} if architect else file.model_dump())
+                 for item in integrations if integration_id is None or item.id == integration_id for file in item.files]
+        if files:
+            result["files"] = files
+        serialization = {item.id: item.serialization for item in integrations
+                         if item.serialization and (integration_id is None or item.id == integration_id)}
+        if serialization:
+            result["serialization"] = serialization
         if len(json.dumps(result, allow_nan=False).encode()) > 256 * 1024:
             raise ToolException("Catalog page exceeds 256 KiB; reduce limit or refine query. The full native catalog is unchanged.")
         return result
@@ -208,7 +230,7 @@ def _tools(integrations: list[_Integration], thread_id: str, *, architect=False)
         try:
             arguments = _Arguments.model_validate(arguments or {}).model_dump(exclude_unset=True)
         except ValueError:
-            return result_message({"error": "Arguments may contain only path, query, headers and body"}, failed=True)
+            return result_message({"error": "Arguments may contain only path, query, headers, body and a supported documented content_type"}, failed=True)
         # Namespaces isolate parallel child calls (even to the same integration)
         # whose providers reuse AI/tool IDs. All components survive checkpoint replay.
         message_id = runtime.state["messages"][-1].id

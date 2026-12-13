@@ -708,14 +708,14 @@ fn unsupported_response_media_and_unimplemented_schema_constraints_are_not_claim
         draft["coverage"]["complete"], true,
         "unsupported execution is distinct from incomplete inventory"
     );
-    for name in ["xmlResponse", "constrained", "composed", "multiServer"] {
+    for name in ["constrained", "composed", "multiServer"] {
         let op = ops.iter().find(|op| op["id"] == name).unwrap();
         assert!(
             op["unsupported_reason"].is_string(),
             "{name} was incorrectly claimed supported: {op}"
         );
     }
-    for name in ["alternatives", "noAuth"] {
+    for name in ["xmlResponse", "alternatives", "noAuth"] {
         let op = ops.iter().find(|op| op["id"] == name).unwrap();
         assert!(op["unsupported_reason"].is_null());
         assert_eq!(
@@ -723,7 +723,7 @@ fn unsupported_response_media_and_unimplemented_schema_constraints_are_not_claim
             "supported authentication is not an execution grant"
         );
     }
-    assert_eq!(draft["coverage"]["unsupported_operations"], 4);
+    assert_eq!(draft["coverage"]["unsupported_operations"], 3);
 }
 
 #[test]

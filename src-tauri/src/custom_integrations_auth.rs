@@ -481,18 +481,84 @@ pub(super) fn configuration(
 pub(super) fn context(definition: &Value, values: &Value) -> Result<String, String> {
     let (auth, _) = configuration(definition, values)?;
     let mut realms = Vec::new();
+    let mut bindings = BTreeMap::new();
     for op in definition["operations"]
         .as_array()
         .ok_or("Invalid operations")?
     {
         realms.push(json!({"server":server(definition,op).map(|u|u.to_string()).unwrap_or_default(),"security":effective(definition,op),"schemes":scheme_map(definition,op)}));
+        if let Ok(plan) = plan(definition, op, values) {
+            if let (Some(id), Ok(server)) = (plan.id, server(definition, op)) {
+                let binding = json!({"server":server.to_string(),"scheme_id":id,"scheme":scheme_map(definition,op).get(&id),"legacy":if scheme_map(definition,op).get(&id).is_none() { definition["auth"].clone() } else { Value::Null },"oauth":plan.oauth});
+                bindings.insert(binding.to_string(), binding);
+            }
+        }
     }
     // Ordinary proved-nonsecret API inputs do not change credential recipients.
     // Their every change still increments Runtime's configuration generation.
     serde_json::to_string(
-        &json!({"auth":auth,"realms":realms,"envelope":values["vault_envelope_id"]}),
+        &json!({"auth":auth,"realms":realms,"bindings":bindings.into_values().collect::<Vec<_>>(),"envelope":values["vault_envelope_id"]}),
     )
     .map_err(|_| "Invalid authentication context".into())
+}
+
+/// A new operation may reuse an existing recipient/realm, never introduce one.
+/// Keep the persisted context format compatible with existing V0115 rows.
+pub(super) fn compatible_context(previous: &str, current: &str) -> bool {
+    if previous == current {
+        return true;
+    }
+    let (Ok(previous), Ok(current)) = (
+        serde_json::from_str::<Value>(previous),
+        serde_json::from_str::<Value>(current),
+    ) else {
+        return false;
+    };
+    if previous["envelope"] != current["envelope"] {
+        return false;
+    }
+    if let (Some(old), Some(new)) = (
+        previous["bindings"].as_array(),
+        current["bindings"].as_array(),
+    ) {
+        return new.iter().all(|binding| old.contains(binding));
+    }
+    let (Some(old), Some(new)) = (previous["realms"].as_array(), current["realms"].as_array())
+    else {
+        return false;
+    };
+    if new.iter().any(|realm| !old.contains(realm)) {
+        return false;
+    }
+    let (Some(old), Some(new)) = (
+        previous["auth"]["selections"].as_object(),
+        current["auth"]["selections"].as_object(),
+    ) else {
+        return false;
+    };
+    if new
+        .iter()
+        .any(|(id, choice)| old.get(id).is_some_and(|v| v != choice))
+    {
+        return false;
+    }
+    if new.keys().any(|id| !old.contains_key(id)) {
+        // Legacy contexts lack per-recipient selections. Only a single common
+        // choice can safely extend them; never broadcast mixed-realm secrets.
+        let Some(choice) = old.values().next() else {
+            return false;
+        };
+        if old.values().chain(new.values()).any(|v| v != choice) {
+            return false;
+        }
+    }
+    let (Some(old), Some(new)) = (
+        previous["auth"]["oauth"].as_object(),
+        current["auth"]["oauth"].as_object(),
+    ) else {
+        return false;
+    };
+    new.iter().all(|(id, config)| old.get(id) == Some(config))
 }
 
 fn basic_identities(definition: &Value, values: &Value) -> Option<BTreeSet<(String, String)>> {
@@ -549,6 +615,41 @@ impl Drop for Secrets {
     }
 }
 impl Secrets {
+    pub fn retain_compatible(&mut self, previous: &str, current: &str) {
+        if compatible_context(previous, current) {
+            return;
+        }
+        let safe = (|| {
+            let old: Value = serde_json::from_str(previous).ok()?;
+            let new: Value = serde_json::from_str(current).ok()?;
+            if old["envelope"] != new["envelope"] {
+                return None;
+            }
+            let (old, new) = (old["bindings"].as_array()?, new["bindings"].as_array()?);
+            Some(
+                new.iter()
+                    .filter_map(|binding| binding["scheme_id"].as_str())
+                    .filter(|id| {
+                        new.iter()
+                            .filter(|binding| binding["scheme_id"] == *id)
+                            .all(|binding| old.contains(binding))
+                    })
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>(),
+            )
+        })()
+        .unwrap_or_default();
+        self.schemes.retain(|id, fields| {
+            if safe.contains(id) {
+                return true;
+            }
+            for value in fields.values_mut() {
+                value.zeroize();
+            }
+            false
+        });
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -574,9 +675,17 @@ impl Secrets {
             legacy_basic: true,
         })
     }
-    pub fn bind_legacy(&mut self, definition: &Value, values: &Value) -> Result<(), String> {
+    pub fn bind_legacy(
+        &mut self,
+        definition: &Value,
+        values: &Value,
+        known_owner: bool,
+    ) -> Result<(), String> {
         if !self.legacy_basic {
             return Ok(());
+        }
+        if !known_owner {
+            return Err("Original legacy credential ownership is unknown; re-enter credentials rather than guessing a realm".into());
         }
         let id=legacy_basic_id(definition,values).ok_or("Legacy Basic credentials require explicit re-entry for ambiguous schemes or destinations")?;
         let fields = self
@@ -681,6 +790,11 @@ impl Secrets {
                 }
             }
             needles.push(Zeroizing::new(value.to_owned()));
+            // Canonical JSON previews contain escaped bytes, unlike decoded JSON results.
+            if let Ok(encoded) = serde_json::to_string(value) {
+                let encoded = Zeroizing::new(encoded);
+                needles.push(Zeroizing::new(encoded[1..encoded.len() - 1].to_owned()));
+            }
             needles.push(rfc3986);
             needles.push(Zeroizing::new(form.replace('+', "%20")));
             needles.push(form);

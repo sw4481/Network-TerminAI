@@ -1363,10 +1363,14 @@ async fn generated_typed_settings_require_explicit_configuration_and_reach_only_
         "existing active binding remains usable"
     );
     rt.configure(&id,json!({"vault_envelope_id":envelope.id,"reviewed_reads":["list_inventory"],"settings":{"query:include_inactive":true}}),json!({})).unwrap();
-    assert!(rt
-        .read(&binding, "list_inventory", json!({}))
+    // #31: configuring candidate fixed inputs must leave installed inputs usable.
+    rt.read(&binding, "list_inventory", json!({}))
         .await
-        .is_err());
+        .unwrap();
+    assert_eq!(
+        receipts.lock().last().unwrap()["query"]["include_inactive"],
+        "false"
+    );
     state.agent.stop();
     worker.abort();
 }
@@ -1770,7 +1774,7 @@ async fn only_proved_nonsecret_scalar_sources_gain_form_bindings_and_argumentles
     for (id, parameter) in [
         (
             "secretName",
-            json!({"in":"query","name":"access_key","required":true,"schema":{"type":"string","default":"native-secret-parameter-default"}}),
+            json!({"in":"query","name":"access_key","required":true,"x-sensitive":true,"schema":{"type":"string","default":"native-secret-parameter-default"}}),
         ),
         (
             "sensitive",

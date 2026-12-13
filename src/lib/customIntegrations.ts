@@ -6,6 +6,7 @@ export type CustomIntegrationCa = { origin: string; ca_pem?: string; clear?: boo
 export type CustomIntegrationValues = Record<string, unknown> & {
   vault_envelope_id?: string; reviewed_reads?: string[]; settings?: Record<string, CustomIntegrationScalar>;
   auth?: { selections: Record<string, number>; oauth: Record<string, CustomIntegrationOAuth> }; tls?: CustomIntegrationCa[];
+  prose_inventory_ack?: boolean; prose_inventory_revision?: number;
 };
 export type CustomIntegrationCredentials = Record<string, string> | { schemes: Record<string, Record<string, string>> };
 export type CustomIntegrationAuthentication = {
@@ -26,13 +27,18 @@ export type CustomIntegrationField = {
 export type CustomIntegrationOperation = {
   id: string; method: string; path: string; summary?: string; read_only: boolean;
   parameters?: unknown[]; request_body?: unknown; unsupported_reason?: string;
-  connection_test_without_arguments?: boolean;
-  source_evidence?: { source: string; pointer: string; hash: string; version?: string | null }[];
+  connection_test_without_arguments?: boolean; prose_grounded?: boolean;
+  source_evidence?: { source: string; pointer: string; hash: string; version?: string | null; source_role?: 'primary' | 'reference' }[];
   effective_servers?: { url: string; [key: string]: unknown }[];
   effective_security?: unknown; security_schemes?: Record<string, unknown>;
   media_types?: { request: string[]; response: string[] };
   definition_version?: string | null; documented_id?: string | null;
   diagnostics?: string[]; documented_contract?: unknown;
+};
+export type IntegrationProseGap = { kind: 'missing_contract' | 'unvisited_link' | 'conflict' | 'unsupported' | 'limit'; source_ids: string[]; message: string };
+export type IntegrationUnvisitedLink = { url: string; status: 'outside_supplied_scope' | 'supplied' | 'blocked_scheme' };
+export type IntegrationProseGrounding = {
+  digest: string; matches_draft: boolean; extraction_complete: boolean; structured_complete: boolean; blocking_gaps: IntegrationProseGap[];
 };
 export type CustomIntegrationDefinition = {
   name: string; description: string; instructions: string; servers: string[];
@@ -43,20 +49,27 @@ export type CustomIntegrationDefinition = {
   };
   fields: CustomIntegrationField[]; operations: CustomIntegrationOperation[];
   test_operation: string | null; sources: string[]; warnings: string[];
-  coverage?: { complete: boolean; source_count: number; known_operations: number; unsupported_operations: number; reference_documents?: number };
+  coverage?: { complete: boolean; source_count: number; known_operations: number; unsupported_operations: number; reference_documents?: number;
+    kind?: 'prose_unproven'; extraction_complete?: boolean; structured_complete?: boolean; blocking_gaps?: IntegrationProseGap[];
+    limits?: { documents: number; source_text_bytes: number; request_bytes: number; response_bytes: number };
+    grounded_catalog_digest?: string; unvisited_links?: IntegrationUnvisitedLink[]; discovered_link_limit_reached?: boolean };
   source_provenance?: IntegrationSourceProvenance[];
 };
 export type CustomIntegrationRecord = {
   id: string; draft: CustomIntegrationDefinition; active: CustomIntegrationDefinition | null;
   values: CustomIntegrationValues; configured: boolean; tested: boolean;
   enabled: boolean; architect_enabled: boolean; revision: number;
+  active_revision?: number | null; active_values?: CustomIntegrationValues | null; active_tested?: boolean; has_pending_replacement?: boolean;
+  active_recovery?: string | null;
+  test_receipt?: string | null; replacement_review?: Record<string, unknown> | null;
   authentication?: CustomIntegrationAuthentication;
   builder?: { messages: IntegrationMessage[]; documents: IntegrationDocument[]; questions: string[];
-    job_id: string; status: IntegrationBuilderStatus; phase?: string | null; cleanup_error?: string | null; error?: string; generation: number };
+    job_id: string; status: IntegrationBuilderStatus; phase?: string | null; cleanup_error?: string | null; error?: string; generation: number;
+    prose_grounding?: IntegrationProseGrounding | null };
 };
 export type IntegrationSourceProvenance = {
-  kind: 'primary' | 'reference'; original_url?: string; source_uri?: string;
-  status: 'requested' | 'loaded' | 'redirect' | 'failed' | 'blocked' | 'limit'; hash?: string;
+  kind: 'primary' | 'reference' | 'prose' | 'structured_revision'; source_id?: string; name?: string; original_url?: string; source_uri?: string;
+  status: 'requested' | 'loaded' | 'redirect' | 'failed' | 'blocked' | 'limit' | 'extracted' | 'superseded'; hash?: string;
   redirects?: string[]; redirect_to?: string; error?: string; bytes?: number;
   pinned_addresses?: string[]; connected_address?: string; [key: string]: unknown;
 };
@@ -65,11 +78,13 @@ export type IntegrationCachedReference = {
   contains_openapi?: boolean; source_provenance?: IntegrationSourceProvenance[]; [key: string]: unknown;
 };
 export type IntegrationNamedDocument = {
-  name: string; text: string; source_uri?: string; original_url?: string; hash?: string;
+  name: string; text: string; kind?: 'prose'; source_uri?: string; original_url?: string; hash?: string;
   reference_documents?: IntegrationCachedReference[]; source_provenance?: IntegrationSourceProvenance[];
-  source_collection_error?: string | null; [key: string]: unknown;
+  source_collection_error?: string | null; source_id?: string; extraction_hash?: string; extraction_bytes?: number;
+  source_format?: 'utf8_text' | 'html_visible_text'; unvisited_links?: IntegrationUnvisitedLink[]; discovered_link_limit_reached?: boolean;
+  [key: string]: unknown;
 };
-export type IntegrationDocument = IntegrationNamedDocument | { url: string; [key: string]: unknown };
+export type IntegrationDocument = IntegrationNamedDocument | { url: string; kind?: 'prose'; [key: string]: unknown };
 export type IntegrationMessage = { role: 'user' | 'assistant'; content: string };
 export type IntegrationBuilderStatus = 'running' | 'cleanup_pending' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'obsolete' | 'unknown';
 export type IntegrationBuilderJob = {
@@ -86,12 +101,30 @@ export type IntegrationBuildResult = {
   record?: CustomIntegrationRecord | null; job_id?: string; status?: IntegrationBuilderStatus; error?: string;
   phase?: string | null; cleanup_error?: string | null;
 };
+export type CustomIntegrationFileHandle = {
+  id: string; filename: string; sha256: string; size: number; expires_at_ms: number;
+};
+export type CustomIntegrationResponseContent = {
+  base64: string; content_type: string; size: number; sha256: string; handle_id: string;
+};
 export type CustomIntegrationApprovalRequest = {
   request_id: string; integration_id: string; operation_id: string; name: string;
   method: string; url: string; query: unknown; headers: Record<string, string>;
   body: unknown; has_body: boolean; summary: string; expires_at_ms: number;
+  content_type?: string | null; serialized_body?: unknown; body_sha256?: string | null;
+  files?: CustomIntegrationFileHandle[];
 };
 
+// Selected file paths and contents never cross the staging contracts. The picker is native-owned.
+export const customIntegrationsSelectFile = (integrationId: string) =>
+  invoke<CustomIntegrationFileHandle | null>('custom_integrations_select_file', { integrationId });
+export const customIntegrationsListFiles = (integrationId: string) =>
+  invoke<CustomIntegrationFileHandle[]>('custom_integrations_list_files', { integrationId });
+export const customIntegrationsRemoveFile = (integrationId: string, handleId: string) =>
+  invoke<void>('custom_integrations_remove_file', { integrationId, handleId });
+// Explicit trusted-UI use only; ordinary JSON results never authorize content retrieval.
+export const customIntegrationsResponseContent = (integrationId: string, handleId: string) =>
+  invoke<CustomIntegrationResponseContent>('custom_integrations_response_content', { integrationId, handleId });
 export const customIntegrationsList = () => invoke<CustomIntegrationRecord[]>('custom_integrations_list');
 export const customIntegrationsBuild = (request: IntegrationBuildRequest) =>
   invoke<IntegrationBuildResult>('custom_integrations_build', { ...request });
@@ -110,9 +143,9 @@ export const customIntegrationsConfigure = (id: string, values: CustomIntegratio
 export const customIntegrationsClearCredentials = (id: string) =>
   invoke<CustomIntegrationRecord>('custom_integrations_clear_credentials', { id });
 export const customIntegrationsTest = (id: string) =>
-  invoke<{ ok: boolean; message: string }>('custom_integrations_test', { id });
-export const customIntegrationsActivate = (id: string) =>
-  invoke<CustomIntegrationRecord>('custom_integrations_activate', { id });
+  invoke<{ ok: boolean; message: string; revision: number; test_receipt: string }>('custom_integrations_test', { id });
+export const customIntegrationsActivate = (id: string, expectedRevision: number, testReceipt: string) =>
+  invoke<CustomIntegrationRecord>('custom_integrations_activate', { id, expectedRevision, testReceipt });
 export const customIntegrationsSetEnabled = (id: string, enabled: boolean, architectEnabled: boolean) =>
   invoke<CustomIntegrationRecord>('custom_integrations_set_enabled', { id, enabled, architectEnabled });
 export const customIntegrationsResolve = (requestId: string, approved: boolean) =>

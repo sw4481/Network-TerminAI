@@ -41,11 +41,13 @@ pub(super) fn pending_documents(inputs: &[Value]) -> Vec<Value> {
 pub(super) fn pending_with_cache(inputs: &[Value], trusted: &[Value]) -> Vec<Value> {
     inputs.iter().enumerate().map(|(index,input)|{
         if input.get("url").is_none() && trusted.iter().any(|snapshot|snapshot==input){return input.clone();}
-        if let Some(raw)=input["url"].as_str(){
+        let mut document=if let Some(raw)=input["url"].as_str(){
             let uri=safe_url_label(raw);
             let error=checked_url(raw).err().unwrap_or_else(||"Public source has no complete fetched snapshot; explicitly refetch to retry.".into());
             json!({"name":format!("Public source {}",index+1),"text":"","original_url":uri,"source_collection_error":error,"source_provenance":[{"kind":"primary","original_url":uri,"source_uri":uri,"status":"requested","error":error}]})
-        }else{json!({"name":input["name"].as_str().unwrap_or("Uploaded source"),"text":input["text"].as_str().unwrap_or("")})}
+        }else{json!({"name":input["name"].as_str().unwrap_or("Uploaded source"),"text":input["text"].as_str().unwrap_or("")})};
+        if input["kind"]=="prose"{document["kind"]=json!("prose");}
+        document
     }).collect()
 }
 pub(super) fn collection_error(documents: &[Value]) -> Option<String> {
@@ -165,6 +167,9 @@ impl PublicSources {
                 let text = input["text"].as_str().unwrap_or("");
                 decoded = decoded.saturating_add(text.len());
                 let mut doc = json!({"name":name,"text":text});
+                if input["kind"] == "prose" {
+                    doc["kind"] = json!("prose");
+                }
                 if text.len() > MAX_SOURCE_BYTES || decoded > MAX_TOTAL_BYTES {
                     doc["source_collection_error"] =
                         json!("Structured source byte limit exceeded; coverage is incomplete");
@@ -184,6 +189,7 @@ impl PublicSources {
                         &mut provenance,
                         started,
                         "primary",
+                        input["kind"] == "prose",
                     );
                     tokio::select! {
                         biased;
@@ -194,7 +200,7 @@ impl PublicSources {
                 Ok(_) => Err("Public source collection cancelled; coverage is incomplete".into()),
                 Err(error) => Err(error),
             };
-            let doc = match result {
+            let mut doc = match result {
                 Ok(loaded) => {
                     json!({"name":format!("Public source {}",index+1),"text":loaded.text,"source_uri":loaded.uri,"original_url":safe,"hash":loaded.hash,"source_provenance":provenance})
                 }
@@ -210,6 +216,9 @@ impl PublicSources {
                     json!({"name":format!("Public source {}",index+1),"text":"","original_url":safe,"source_collection_error":error,"source_provenance":provenance})
                 }
             };
+            if input["kind"] == "prose" {
+                doc["kind"] = json!("prose");
+            }
             output.push(doc);
             if let Some(progress) = &progress {
                 progress(
@@ -281,7 +290,7 @@ impl PublicSources {
             }
         }
         for (owner, doc) in documents.iter_mut().enumerate() {
-            if doc["source_collection_error"].is_string() {
+            if doc["source_collection_error"].is_string() || doc["kind"] == "prose" {
                 continue;
             }
             let text = doc["text"].as_str().unwrap_or("").to_owned();
@@ -379,8 +388,15 @@ impl PublicSources {
                         continue;
                     }
                     let mut events = Vec::new();
-                    let fetched =
-                        self.fetch(url, cancelled, decoded, &mut events, started, "reference");
+                    let fetched = self.fetch(
+                        url,
+                        cancelled,
+                        decoded,
+                        &mut events,
+                        started,
+                        "reference",
+                        false,
+                    );
                     let result = tokio::select! {biased;_=cancelled_signal(cancelled)=>Err("Public reference collection cancelled; coverage is incomplete".into()),result=tokio::time::timeout_at(tokio::time::Instant::from_std(started+COLLECTION_TIME),fetched)=>result.unwrap_or_else(|_|Err("Public reference collection exceeded 30 seconds; coverage is incomplete".into()))};
                     match result {
                         Ok(loaded) => {
@@ -457,7 +473,10 @@ impl PublicSources {
                 });
             }
         }
-        if let Some(first) = documents.first_mut() {
+        if let Some(first) = documents
+            .iter_mut()
+            .find(|document| document["kind"] != "prose")
+        {
             if !references.is_empty() {
                 first["reference_documents"] = json!(references);
             }
@@ -518,6 +537,7 @@ impl PublicSources {
         provenance: &mut Vec<Value>,
         started: Instant,
         kind: &str,
+        allow_prose: bool,
     ) -> Result<Loaded, String> {
         let original = url.to_string();
         let mut redirects = Vec::<String>::new();
@@ -621,11 +641,12 @@ impl PublicSources {
             if !response.status().is_success() {
                 return Err(format!("Public documentation returned HTTP {}; export/upload the structured specification",response.status().as_u16()));
             }
-            if response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
+            if !allow_prose
+                && response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/html"))
             {
                 return Err("This URL is an HTML/login page, not a structured specification. Supply a public OpenAPI JSON/YAML download URL or export/upload it".into());
             }

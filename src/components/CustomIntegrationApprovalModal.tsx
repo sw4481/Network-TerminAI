@@ -38,8 +38,15 @@ export function CustomIntegrationApprovalModal({ request, resolving, error, onDe
         <header className="iac-approval-header"><h2 id={titleId}>Custom integration change requires approval</h2></header>
         <div className="iac-approval-context">
           <p>{request.name}: {request.summary || request.operation_id}</p>
-          <p>Review the exact native request below. Basic authorization credentials are not included.</p>
+          <p>Review the exact native request below. Native authentication credentials and selected file contents are not included.</p>
+          {request.content_type && <p>Content type: <code aria-label="Request content type">{request.content_type}</code></p>}
+          {request.body_sha256 && <p>Body SHA-256: <code aria-label="Request body SHA-256">{request.body_sha256}</code></p>}
+          {!!request.files?.length && <ul aria-label="Files in exact request">{request.files.map(file => <li key={file.id}>
+            <strong>{file.filename}</strong> — {file.size} bytes<br /><code>SHA-256 {file.sha256}</code>
+          </li>)}</ul>}
+          {request.serialized_body != null && <pre className="custom-integration-approval-preview" aria-label="Serialized request body" tabIndex={0}>{typeof request.serialized_body === "string" ? request.serialized_body : JSON.stringify(request.serialized_body, null, 2)}</pre>}
           <pre className="custom-integration-approval-preview" aria-label="Exact request preview" tabIndex={0}>{JSON.stringify(request, null, 2)}</pre>
+          {!!request.files?.length && <p>File hashes identify the selected contents. A changed, expired, or removed file fails closed; deny and select the file again for a new proposal.</p>}
           <p>To edit this request, deny it and ask for a new proposal. Approval allows this request only; it is not confirmation of remote success.</p>
           <p>The native runtime enforces expiry, cancellation, and integration revocation.</p>
           {error && <p role="alert">{error}</p>}

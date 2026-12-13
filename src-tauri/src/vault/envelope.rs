@@ -421,6 +421,25 @@ impl VaultStore {
     }
 
     pub fn delete_secret(&self, db: &Connection, secret_id: &str) -> Result<(), VaultError> {
+        self.delete_secret_inner(db, secret_id, false)
+    }
+
+    /// Native integration retirement must retain metadata when ciphertext could
+    /// not be removed, so a revoked reference can be retried truthfully.
+    pub(crate) fn delete_secret_strict(
+        &self,
+        db: &Connection,
+        secret_id: &str,
+    ) -> Result<(), VaultError> {
+        self.delete_secret_inner(db, secret_id, true)
+    }
+
+    fn delete_secret_inner(
+        &self,
+        db: &Connection,
+        secret_id: &str,
+        strict: bool,
+    ) -> Result<(), VaultError> {
         let kref: Option<String> = db
             .query_row(
                 "SELECT keyring_ref FROM vault_secrets WHERE id = ?1",
@@ -429,8 +448,11 @@ impl VaultStore {
             )
             .optional()?;
         let kref = kref.ok_or(VaultError::SecretNotFound)?;
-        // Best-effort keyring delete first; tolerate already-missing.
-        let _ = self.keyring.delete(&kref);
+        match self.keyring.delete(&kref) {
+            Ok(()) | Err(VaultError::KeyringMissing) => {}
+            Err(error) if strict => return Err(error),
+            Err(_) => {} // Existing vault callers retain best-effort semantics.
+        }
         db.execute(
             "DELETE FROM vault_secrets WHERE id = ?1",
             params![secret_id],

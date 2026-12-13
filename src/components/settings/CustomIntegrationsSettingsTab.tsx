@@ -25,6 +25,10 @@ const MAX_CA_BYTES = 256 * 1024;
 const PAGE_SIZE = 100;
 const DEFAULT_BUILD_REQUEST = 'Create an agent for all documented REST operations in the supplied specifications; ask for missing details.';
 
+function proseReviewScope(item: CustomIntegrationRecord | null) {
+  return item ? JSON.stringify([item.id, item.revision, item.builder?.prose_grounding?.digest]) : '';
+}
+
 function builderPending(status: IntegrationBuilderStatus | undefined) {
   return status === 'running' || status === 'cleanup_pending';
 }
@@ -82,6 +86,10 @@ export default function CustomIntegrationsSettingsTab() {
   const [message, setMessage] = useState('');
   const [url, setUrl] = useState('');
   const [docs, setDocs] = useState('');
+  const [urlFormat, setUrlFormat] = useState<'structured' | 'prose'>('structured');
+  const [pasteFormat, setPasteFormat] = useState<'structured' | 'prose'>('structured');
+  const latestPaste = useRef({ text: docs, format: pasteFormat });
+  useEffect(() => { latestPaste.current = { text: docs, format: pasteFormat }; }, [docs, pasteFormat]);
   const [uploads, setUploads] = useState<IntegrationNamedDocument[]>([]);
   const [sourcesChanged, setSourcesChanged] = useState(false);
   const [pastedAccepted, setPastedAccepted] = useState(false);
@@ -98,6 +106,8 @@ export default function CustomIntegrationsSettingsTab() {
   const [oauth, setOauth] = useState<Record<string, CustomIntegrationOAuth>>({});
   const [authenticationStale, setAuthenticationStale] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [replacementAcceptedKey, setReplacementAcceptedKey] = useState<string | null>(null);
+  const [proseReview, setProseReview] = useState<{ scope: string; checked: boolean; changed: boolean } | null>(null);
   const [caOrigin, setCaOrigin] = useState('');
   const [caChanges, setCaChanges] = useState<Record<string, CustomIntegrationCa & { name?: string; bytes?: number }>>({});
   const [busy, setBusy] = useState(false);
@@ -114,10 +124,26 @@ export default function CustomIntegrationsSettingsTab() {
   const publicImporting = generating && activeJob.current?.kind === 'import';
   const builderProgress = builderJob?.status === 'cleanup_pending'
     ? `Native process cleanup is pending${builderJob.phase === 'cancelling' || builderJob.phase === 'finishing' ? ` (${builderJob.phase})` : ''}. Process termination is not confirmed. ${builderJob.cleanup_error || builderJob.error || 'Status will retry; cancellation remains available.'}`
-    : builderJob?.phase === 'collecting_sources' ? 'Collecting public specifications and reference documents…'
+    : builderJob?.phase === 'collecting_sources' ? 'Collecting public specifications and explicitly supplied documentation…'
       : builderJob?.phase || 'Working on the saved builder operation…';
   const [status, setStatus] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const hasPendingReplacement = record?.has_pending_replacement ?? Boolean(record?.active && record.active_revision !== record.revision);
+  const replacementReviewKey = record ? JSON.stringify([record.id, record.revision, record.active_revision, hasPendingReplacement, record.test_receipt, record.replacement_review]) : null;
+  const replacementAccepted = Boolean(record?.replacement_review) && replacementAcceptedKey === replacementReviewKey && !dirty;
+  const alreadyInstalled = Boolean(record?.active && !hasPendingReplacement);
+  const coverage = definition?.coverage;
+  const grounding = record?.builder?.prose_grounding;
+  const proseDraft = coverage?.kind === 'prose_unproven' || Boolean(grounding) || Boolean(definition?.operations.some(operation => operation.prose_grounded));
+  const proseReady = proseDraft && coverage?.kind === 'prose_unproven' && coverage.complete === false &&
+    coverage.extraction_complete === true && coverage.structured_complete === true && Array.isArray(coverage.blocking_gaps) && coverage.blocking_gaps.length === 0 &&
+    Boolean(definition?.operations.length) && grounding?.matches_draft === true && /^[a-f0-9]{64}$/i.test(grounding.digest) &&
+    grounding.extraction_complete === true && grounding.structured_complete === true && Array.isArray(grounding.blocking_gaps) && grounding.blocking_gaps.length === 0;
+  const proseScope = proseReviewScope(record);
+  const proseAcknowledged = proseReview?.scope === proseScope && proseReview.checked;
+  const proseAckChanged = proseReview?.scope === proseScope && proseReview.changed;
+  const savedProseAcknowledgement = record?.values.prose_inventory_ack === true && record.values.prose_inventory_revision === record.revision;
+  const coverageAllowsActivation = proseDraft ? proseReady && proseAcknowledged && savedProseAcknowledgement && !proseAckChanged : coverage?.complete !== false;
   const authentication = authenticationStale ? undefined : record?.authentication;
   const selectedSchemeIds = new Set(authentication?.operations.flatMap(operation =>
     operation.alternatives.find(alternative => alternative.index === authSelections[operation.id] && alternative.supported)?.scheme_ids ?? []) ?? []);
@@ -145,12 +171,15 @@ export default function CustomIntegrationsSettingsTab() {
     ? { ...field, default: undefined, enum: undefined, schema: undefined } : field) };
   const sourceInputCount = uploads.length + Number(Boolean(docs.trim()) && !pastedAccepted) + Number(Boolean(url.trim()));
   const emptySourceReplacement = sourcesChanged && Boolean(record?.builder?.documents.length) && sourceInputCount === 0;
+  const hasProseSources = uploads.some(source => source.kind === 'prose') || Boolean(docs.trim() && !pastedAccepted && pasteFormat === 'prose') || Boolean(url.trim() && urlFormat === 'prose') || (!sourcesChanged && Boolean(record?.builder?.documents.some(source => source.kind === 'prose')));
   const evidenceDocuments = collectionDocuments ?? uploads;
   const documentEvidence = evidenceDocuments.flatMap(source => source.source_provenance ?? []);
   const sourceErrors = evidenceDocuments.filter(source => source.source_collection_error);
   const hasLatestSourceEvidence = collectionDocuments !== null;
   const sourceEvidence = hasLatestSourceEvidence ? documentEvidence : definition?.source_provenance ?? [];
   const incompleteSourceCollection = sourceErrors.length > 0 || sourceEvidence.some(item => ['failed', 'blocked', 'limit'].includes(item.status));
+  const unvisitedLinks = [...new Map([...(coverage?.unvisited_links ?? []), ...evidenceDocuments.flatMap(source => source.unvisited_links ?? [])].map(link => [`${link.url}:${link.status}`, link])).values()];
+  const linkLimitReached = coverage?.discovered_link_limit_reached || evidenceDocuments.some(source => source.discovered_link_limit_reached);
 
   useEffect(() => {
     let active = true;
@@ -253,10 +282,18 @@ export default function CustomIntegrationsSettingsTab() {
     const named = (documents ?? []).filter((source): source is IntegrationNamedDocument => 'name' in source);
     setUploads(named); setCollectionDocuments(documents ? named : null);
     setSourcesChanged(current => preserveInputs && !documents?.length ? current : false);
-    if (preserveInputs) setPastedAccepted(named.some(source => source.name === 'Pasted documentation'));
-    else { setDocs(''); setUrl(''); setPastedAccepted(false); }
+    if (preserveInputs) setPastedAccepted(named.some(source => source.name === 'Pasted documentation' && source.text === latestPaste.current.text && (source.kind === 'prose' ? 'prose' : 'structured') === latestPaste.current.format));
+    else {
+      setDocs(''); setUrl(''); setPastedAccepted(false);
+      setUrlFormat(documents?.find(source => typeof source.original_url === 'string' || typeof source.url === 'string')?.kind === 'prose' ? 'prose' : 'structured');
+      setPasteFormat(named.find(source => source.name === 'Pasted documentation')?.kind === 'prose' ? 'prose' : 'structured');
+    }
+  }
+  function restoreProseReview(item: CustomIntegrationRecord | null) {
+    setProseReview({ scope: proseReviewScope(item), checked: Boolean(item?.builder?.prose_grounding?.matches_draft && item.values.prose_inventory_ack === true && item.values.prose_inventory_revision === item.revision), changed: false });
   }
   function showRecord(item: CustomIntegrationRecord | null) {
+    setReplacementAcceptedKey(null); restoreProseReview(item);
     setRecord(item); setDefinition(item?.draft ?? null); restoreAuthentication(item);
     setEnvelopeId(typeof item?.values.vault_envelope_id === 'string' ? item.values.vault_envelope_id : '');
     setReviewed(Array.isArray(item?.values.reviewed_reads) ? item.values.reviewed_reads : []);
@@ -304,23 +341,30 @@ export default function CustomIntegrationsSettingsTab() {
     try { await work(); } catch (cause) { setError(String(cause)); }
     finally { setBusy(false); }
   }
-  function validateSources(sources: { name: string; size: number }[]) {
-    if (sources.length + Number(Boolean(url.trim())) > MAX_DOCUMENTS) throw new Error('Use at most 16 documents per import. Remove a source and retry; the current draft is unchanged.');
+  function validateSources(sources: { name: string; size: number }[], includeUrl = Boolean(url.trim())) {
+    if (sources.length + Number(includeUrl) > MAX_DOCUMENTS) throw new Error('Use at most 16 documents per import. Remove a source and retry; the current draft is unchanged.');
     if (sources.some(source => source.size > MAX_DOCUMENT_BYTES)) throw new Error('Each document is limited to 2 MiB of UTF-8 text. Remove or reduce the source and retry; the current draft is unchanged.');
     if (sources.reduce((total, source) => total + source.size, 0) > MAX_TOTAL_DOCUMENT_BYTES) throw new Error('Documents are limited to 8 MiB combined. Remove a source and retry; the current draft is unchanged.');
   }
   async function uploadFiles(files: File[]) {
     if (!files.length) return;
     await perform(async () => {
-      if (files.some(file => !/\.(json|ya?ml)$/i.test(file.name))) throw new Error('Choose OpenAPI/Swagger JSON or YAML files (.json, .yaml, .yml).');
+      if (files.some(file => !/\.(json|ya?ml|txt|md|markdown|html?)$/i.test(file.name))) throw new Error('Choose OpenAPI/Swagger JSON/YAML or UTF-8 text, Markdown or HTML. PDF/binary needs a text export; no OCR or document execution is used.');
       const existing = [...uploads, ...(docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs }] : [])];
       validateSources([...existing.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), ...files]);
-      const documents = await Promise.all(files.map(file => new Promise<{ name: string; text: string }>((resolve, reject) => {
+      const documents = await Promise.all(files.map(file => new Promise<IntegrationNamedDocument>((resolve, reject) => {
+        const prose = /\.(txt|md|markdown|html?)$/i.test(file.name);
         const reader = new FileReader();
-        reader.onload = () => resolve({ name: file.name, text: String(reader.result ?? '') });
+        reader.onload = () => {
+          try {
+            const text = prose ? new TextDecoder('utf-8', { fatal: true }).decode(reader.result as ArrayBuffer) : String(reader.result ?? '');
+            if (prose && (text.includes('\0') || text.startsWith('%PDF-'))) throw new Error('Binary documentation');
+            resolve({ name: file.name, text, ...(prose ? { kind: 'prose' } : {}) });
+          } catch { reject(new Error(`Could not read ${file.name} as UTF-8 text. Export PDF/binary to text, Markdown or HTML; the existing sources are unchanged.`)); }
+        };
         reader.onerror = () => reject(new Error(`Could not read ${file.name}. Reselect the file and retry.`));
         reader.onabort = () => reject(new Error(`Reading ${file.name} was cancelled. Reselect the file and retry.`));
-        reader.readAsText(file);
+        if (prose) reader.readAsArrayBuffer(file); else reader.readAsText(file);
       })));
       validateSources([...existing, ...documents].map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
       setUploads(current => [...current, ...documents]); setSourcesChanged(true);
@@ -353,10 +397,12 @@ export default function CustomIntegrationsSettingsTab() {
   }
   function builderDocuments(metadataRevision = false): IntegrationDocument[] {
     if (emptySourceReplacement) throw new Error('Add at least one replacement source or discard source edits and reuse saved sources. Empty documents means reuse, not deletion.');
-    if (metadataRevision && record?.id && !sourcesChanged) return [];
-    const structured = [...uploads, ...(docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs }] : [])];
-    validateSources(structured.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
-    return [...(url.trim() ? [{ url: url.trim() }] : []), ...structured];
+    const pendingPaste = Boolean(docs.trim() && !pastedAccepted);
+    if (metadataRevision && record?.id && !sourcesChanged && !pendingPaste) return [];
+    const sources = [...uploads, ...(pendingPaste ? [{ name: 'Pasted documentation', text: docs, ...(pasteFormat === 'prose' ? { kind: 'prose' as const } : {}) }] : [])];
+    const includeUrl = Boolean(url.trim() && (!metadataRevision || sourcesChanged));
+    validateSources(sources.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), includeUrl);
+    return [...(includeUrl ? [{ url: url.trim(), ...(urlFormat === 'prose' ? { kind: 'prose' as const } : {}) }] : []), ...sources];
   }
   function clearPendingCredentials() {
     setCredentials({}); setSchemeCredentials({});
@@ -408,6 +454,7 @@ export default function CustomIntegrationsSettingsTab() {
     activeJob.current = null; setCancellingJob(false);
     if (resultRecord) applyBuilderRecord(resultRecord, job.status !== 'completed');
     if (job.status === 'completed') {
+      setProseReview(resultRecord ? { scope: proseReviewScope(resultRecord), checked: false, changed: true } : null);
       setStatus(owner.kind === 'import' ? 'Catalog import completed without AI generation. Review native source coverage and the canonical operation inventory before saving.'
         : owner.kind === 'metadata' ? 'Metadata generation completed. Review the canonical catalog and connection settings before saving.'
           : 'Builder operation completed. Review the saved draft and source coverage before continuing.');
@@ -418,12 +465,13 @@ export default function CustomIntegrationsSettingsTab() {
   function applyImportedDefinition(result: IntegrationBuildResult) {
     setQuestions(result.questions); setCollectionDocuments(null);
     if (result.definition) {
+      setProseReview(null);
       setDefinition(result.definition); setValues(fieldValues(result.definition)); clearPendingCredentials(); setAuthenticationStale(true); setCaChanges({}); setCaOrigin('');
       setReviewed([]); setDirty(true); setOperationQuery(''); setOperationPage(0);
     }
   }
   async function importCatalog() {
-    if (activeJob.current || busy) return;
+    if (activeJob.current || busy || hasProseSources) return;
     let documents: IntegrationDocument[];
     try { documents = builderDocuments(); } catch (cause) { setError(String(cause)); return; }
     if (documents.some(source => !('name' in source) && 'url' in source)) { await build('import', documents); return; }
@@ -441,7 +489,7 @@ export default function CustomIntegrationsSettingsTab() {
     if (kind === 'import' && !documents.length) { setError('Add a public structured specification URL or document before importing.'); return; }
     const jobId = crypto.randomUUID();
     const owner: BuilderOwner = { jobId, recordId: record?.id ?? null, kind,
-      job: { job_id: jobId, status: 'running', phase: kind === 'import' ? 'Collecting public specifications and reference documents…' : 'Generating metadata with the configured AI provider…' } };
+      job: { job_id: jobId, status: 'running', phase: kind === 'import' ? 'Collecting public specifications and explicitly supplied documentation…' : 'Generating metadata with the configured AI provider…' } };
     jobs.current.set(jobId, owner);
     activeJob.current = owner;
     setBuilderJob(owner.job);
@@ -524,18 +572,41 @@ export default function CustomIntegrationsSettingsTab() {
         saved = await customIntegrationsConfigure(saved.id, {
           ...legacyValues, ...(envelopeId ? { vault_envelope_id: envelopeId } : {}), reviewed_reads: reviewed,
           ...(canonical.length ? { settings } : {}), ...(auth ? { auth } : {}), ...(tls.length ? { tls } : {}),
+          ...(proseDraft && proseAckChanged ? { prose_inventory_ack: Boolean(proseAcknowledged) } : {}),
         }, privateFields);
-        saved = updateRecord(saved); setCredentials({}); setSchemeCredentials({});
+        saved = updateRecord(saved); restoreProseReview(saved); setCredentials({}); setSchemeCredentials({});
         if (saved.authentication) { restoreAuthentication(saved); setDefinition(saved.draft); }
       }
       setDirty(false); setCredentialNotice('');
       setStatus(saved.configured ? 'Draft and encrypted connection settings saved. Run the connection test next.' : 'Inactive draft saved. Configure an unlocked vault and reviewed read before testing.');
     });
   }
+  async function failedNativeAction(cause: unknown, id: string, version: number): Promise<never> {
+    let refreshError = '';
+    try {
+      const fresh = (await customIntegrationsList()).find(item => item.id === id);
+      if (fresh && mounted.current && selection.current === version) {
+        updateRecord(fresh);
+        if (record && (JSON.stringify(fresh.draft) !== JSON.stringify(record.draft) || credentialRealm(fresh) !== credentialRealm(record))) {
+          clearPendingCredentials(); setAuthenticationStale(true); setDirty(true);
+        }
+      }
+      useAgentsStore.getState().setAgents(await agentsList());
+    } catch {
+      const cached = recordCache.current.find(item => item.id === id);
+      if (cached && mounted.current && selection.current === version) updateRecord({ ...cached, tested: false, test_receipt: null });
+      refreshError = ' Native state refresh failed; reopen this integration before assuming its revision, availability or credential state.';
+    }
+    throw new Error(`${String(cause)}${refreshError}`);
+  }
   async function clearStoredCredentials() {
     if (!record || generating) return;
     await perform(async () => {
-      const saved = updateRecord(await customIntegrationsClearCredentials(record.id));
+      const version = selection.current;
+      let cleared: CustomIntegrationRecord;
+      try { cleared = await customIntegrationsClearCredentials(record.id); }
+      catch (cause) { return failedNativeAction(cause, record.id, version); }
+      const saved = updateRecord(cleared);
       restoreAuthentication(saved); setAuthenticationStale(authenticationStale); setCredentials({}); setSchemeCredentials({}); setDirty(true);
       setStatus('Stored credentials cleared; this integration and Network Architect are disabled. No remote rollback was performed.');
     });
@@ -543,7 +614,13 @@ export default function CustomIntegrationsSettingsTab() {
   async function test() {
     await perform(async () => {
       if (!record) return;
-      const result = await customIntegrationsTest(record.id);
+      const version = selection.current;
+      let result: Awaited<ReturnType<typeof customIntegrationsTest>>;
+      try { result = await customIntegrationsTest(record.id); }
+      catch (cause) {
+        setReplacementAcceptedKey(null);
+        return failedNativeAction(cause, record.id, version);
+      }
       const updated = (await customIntegrationsList()).find(item => item.id === record.id);
       if (!updated) throw new Error('Integration no longer exists. Reopen it before continuing.');
       updateRecord(updated); setStatus(result.message);
@@ -552,9 +629,17 @@ export default function CustomIntegrationsSettingsTab() {
   async function activate() {
     await perform(async () => {
       if (!record) return;
-      updateRecord(await customIntegrationsActivate(record.id));
+      if (!coverageAllowsActivation) throw new Error('Resolve supplied-source coverage and save an explicit review of this exact prose inventory before activation.');
+      if (!record.test_receipt || dirty) throw new Error('Run a fresh connection test for this saved revision before activation.');
+      if (record.active && !replacementAccepted) throw new Error('Review this exact replacement and acknowledge its newly exposed authority before activation.');
+      setReplacementAcceptedKey(null);
+      const version = selection.current;
+      let installed: CustomIntegrationRecord;
+      try { installed = await customIntegrationsActivate(record.id, record.revision, record.test_receipt); }
+      catch (cause) { return failedNativeAction(cause, record.id, version); }
+      updateRecord(installed);
       useAgentsStore.getState().setAgents(await agentsList());
-      setStatus('Integration activated. Select its agent in the normal agent picker.');
+      setStatus(record.active ? 'Tested replacement activated. Earlier pending actions are obsolete; no remote rollback was performed.' : 'Integration activated. Select its agent in the normal agent picker.');
     });
   }
   async function setArchitectEnabled(architectEnabled: boolean) {
@@ -565,12 +650,13 @@ export default function CustomIntegrationsSettingsTab() {
       setStatus(updated.architect_enabled ? 'Integration is available to Network Architect.' : 'Integration is not available to Network Architect.');
     });
   }
-  async function disable() {
+  async function setInstalledEnabled(enabled: boolean) {
     await perform(async () => {
       if (!record) return;
-      updateRecord(await customIntegrationsSetEnabled(record.id, false, false));
+      if (enabled && record.active_recovery) throw new Error(record.active_recovery);
+      updateRecord(await customIntegrationsSetEnabled(record.id, enabled, false));
       useAgentsStore.getState().setAgents(await agentsList());
-      setStatus('Integration disabled. New requests and stale runs are rejected.');
+      setStatus(enabled ? 'Installed version enabled; the separate draft was not activated. Network Architect access remains off until you opt in.' : 'Integration disabled. New requests and stale runs are rejected.');
     });
   }
 
@@ -582,9 +668,10 @@ export default function CustomIntegrationsSettingsTab() {
         <h2>Custom Integrations</h2>
         <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
       </header>
-      <p>Import OpenAPI and Swagger JSON/YAML from public HTTPS specification URLs, uploaded files or pasted text. Native collection can resolve public structured references. Import inventories documented operations; it does not prove every API can execute.</p>
-      <p>Native execution supports documented public/None, Basic, API-key header/query, bearer, and OAuth2 client-credentials authentication, plus static GET, POST, PUT, PATCH, DELETE operations with JSON bodies. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request.</p>
-      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Prose/site-link discovery, path/server templates, nested parameters, and form/file uploads follow later. Interactive OAuth, mTLS, and custom signing remain unsupported.</p>
+      <p>Combine OpenAPI/Swagger JSON/YAML with public prose URLs, uploaded UTF-8 text/Markdown/HTML, or pasted documentation. Choose prose explicitly; malformed structured input is never silently reinterpreted. Native collection can resolve public structured references, but prose exhaustiveness cannot be proven.</p>
+      <p>Native execution supports documented public/None, Basic, API-key header/query, bearer, and OAuth2 client-credentials authentication, plus supported path/query/header encodings, JSON and URL-encoded forms, multipart uploads, and bounded JSON/text/XML/binary responses. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request. Unsupported contracts remain visible and non-executable.</p>
+      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Files require user-selected native handles and exact approval, not model-supplied filesystem paths. Only explicitly supplied documentation URLs are fetched; navigation links never authorize a site crawl. Server templates, interactive OAuth, mTLS, and custom signing remain unsupported.</p>
+      <p>Activation requires a reviewed non-file connection test with no unmanaged arguments. File-only services without such a safe read cannot activate; binary connection tests remain unsupported. Requests, including multipart framing, are limited to 256 KiB and responses to 1 MiB. Native file handles expire after five minutes.</p>
       {error && <p role="alert">{error}</p>}
       {status && <p role="status">{status}</p>}
       <label className="custom-integration-picker">Saved integrations
@@ -603,14 +690,21 @@ export default function CustomIntegrationsSettingsTab() {
         {questions.length > 0 && <ul aria-label="Questions">{questions.map((question, index) => <li key={index}>{question}</li>)}</ul>}
         <fieldset disabled={busy || generating} className="custom-integration-fields">
           <label>Request or revision<textarea value={message} rows={2} onChange={event => setMessage(event.target.value)} /></label>
+          <label>Documentation URL format<select value={urlFormat} onChange={event => { setUrlFormat(event.target.value as 'structured' | 'prose'); if (url.trim()) setSourcesChanged(true); }}>
+            <option value="structured">Structured: OpenAPI / Swagger</option><option value="prose">Prose (UTF-8 text, Markdown or HTML)</option>
+          </select></label>
           <label>Documentation URL<input type="url" value={url} onChange={event => { setUrl(event.target.value); setSourcesChanged(true); }} aria-describedby="custom-url-limit" /></label>
-          <small id="custom-url-limit">Query-free public HTTPS OpenAPI/Swagger URLs only. Native validation controls public-address, redirect and reference policy; the browser does not fetch these URLs. Authenticated, signed-query, private or login-gated documentation must be exported and uploaded. Product credentials and server trust do not authorize documentation collection; no browser login is used.</small>
-          <small>Metadata-only revisions reuse saved source snapshots. Edit source inputs or explicitly queue the URL again for a new collection; prose/webpage discovery is not supported yet.</small>
+          <small id="custom-url-limit">Query-free public HTTPS URLs only; explicitly choose structured OpenAPI/Swagger or prose text/Markdown/HTML. Native validation controls public-address, redirect and reference policy; the browser does not fetch these URLs. Authenticated, signed-query, private or login-gated documentation must be exported and uploaded. Product credentials and server trust do not authorize documentation collection; no browser login is used.</small>
+          <small>Revisions reuse saved snapshots and their source formats without refetching. Edit source inputs or explicitly queue a URL again for fresh collection; unsupplied prose links remain unvisited and outside the provided scope.</small>
           {url.trim() && !sourcesChanged && <button type="button" className="ise-btn-secondary" onClick={() => setSourcesChanged(true)}>Queue URL for fresh collection</button>}
-          <label>Upload API documents<input type="file" multiple accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml" aria-describedby="custom-upload-limits" onChange={event => {
+          <label>Upload API documents<input type="file" multiple accept=".json,.yaml,.yml,.txt,.md,.markdown,.html,.htm,application/json,application/yaml,text/yaml,text/plain,text/markdown,text/html" aria-describedby="custom-upload-limits" onChange={event => {
             const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void uploadFiles(files);
           }} /></label>
-          <small id="custom-upload-limits">Up to 16 documents; 2 MiB UTF-8 text per document, 8 MiB combined. Limits reject the import without replacing the draft; native diagnostics identify incomplete coverage.</small>
+          <small id="custom-upload-limits">Up to 16 documents; 2 MiB UTF-8 text per document, 8 MiB combined. JSON/YAML stays structured; .txt/.md/.markdown/.html/.htm is prose. PDF/binary requires a text export; no OCR or document execution.</small>
+          <small>Prose extraction additionally allows 192 KiB of source text, a 256 KiB model request and a 64 KiB response. Limits reject work without silent truncation; saved sources remain available for correction. Supply nonsecret clarification when authentication or required contracts are missing.</small>
+          <label>Pasted documentation format<select value={pasteFormat} onChange={event => { setPasteFormat(event.target.value as 'structured' | 'prose'); if (docs.trim()) { setPastedAccepted(false); setSourcesChanged(true); } }}>
+            <option value="structured">Structured: OpenAPI / Swagger</option><option value="prose">Prose (UTF-8 text, Markdown or HTML)</option>
+          </select></label>
           <label>Paste documentation<textarea value={docs} rows={6} onChange={event => {
             const text = event.target.value;
             if (new TextEncoder().encode(text).byteLength > MAX_DOCUMENT_BYTES) {
@@ -621,14 +715,15 @@ export default function CustomIntegrationsSettingsTab() {
           }} /></label>
         </fieldset>
         {uploads.length > 0 && <ul className="custom-integration-uploads" aria-label="Uploaded API documents">
-          {uploads.map((source, index) => <li key={`${source.name}:${index}`}><span>{source.name}</span>
+          {uploads.map((source, index) => <li key={`${source.name}:${index}`}><span>{source.name}</span>{source.kind === 'prose' && <small>Prose · unproven exhaustiveness</small>}
             <button type="button" className="ise-btn-secondary" disabled={busy || generating} aria-label={`Remove ${source.name}`} onClick={() => { setUploads(current => current.filter((_, position) => position !== index)); setSourcesChanged(true); }}>Remove</button>
           </li>)}
         </ul>}
         {emptySourceReplacement && <p>Add at least one replacement source or discard source edits and reuse saved sources. Empty documents means reuse, not deletion; the saved sources are unchanged.</p>}
         {sourcesChanged && Boolean(record?.builder?.documents.length) && <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => restoreSourceSnapshots(record?.builder?.documents)}>Reuse saved sources</button>}
+        {hasProseSources && <p>Import catalog accepts structured OpenAPI/Swagger only. Use Generate or Revise for prose or mixed sources; prose exhaustiveness cannot be proven.</p>}
         <div className="custom-integration-pages">
-          <button type="button" className="ise-btn-secondary" disabled={busy || generating || emptySourceReplacement || sourceInputCount === 0} onClick={() => void importCatalog()}>{publicImporting ? 'Importing…' : 'Import catalog'}</button>
+          <button type="button" className="ise-btn-secondary" disabled={busy || generating || emptySourceReplacement || sourceInputCount === 0 || hasProseSources} onClick={() => void importCatalog()}>{publicImporting ? 'Importing…' : 'Import catalog'}</button>
           <button className="ise-btn-primary" disabled={busy || generating || emptySourceReplacement || (!message.trim() && sourceInputCount === 0 && !record?.builder?.documents.length)} onClick={() => void build()}>
             {builderJob?.status === 'cleanup_pending' ? 'Cleanup pending…' : generating ? publicImporting ? 'Working…' : 'Generating…' : busy ? 'Working…' : definition ? 'Revise draft' : 'Generate draft'}
           </button>
@@ -642,7 +737,8 @@ export default function CustomIntegrationsSettingsTab() {
         {incompleteSourceCollection && <p>Latest source collection is incomplete. The displayed draft and active version may be from an earlier successful import; a failed collection does not imply replacement.</p>}
         {sourceErrors.map((source, index) => <p key={`${source.name}:${index}`}>{source.source_collection_error}</p>)}
         <ul className="custom-integration-source-evidence" aria-label="Source collection evidence">{sourceEvidence.map((item, index) => <li key={`${item.source_uri ?? item.original_url ?? item.kind}:${index}`}>
-          <p><strong>{item.kind} — {item.status}</strong>{' '}<code>{item.source_uri ?? item.original_url ?? 'Named source'}</code></p>
+          <p><strong>{item.kind} — {item.status}</strong>{' '}<code>{item.source_uri ?? item.original_url ?? item.name ?? 'Named source'}</code></p>
+          {item.source_id && <p>Source ID: <code>{item.source_id}</code></p>}
           {item.hash && <p>Snapshot hash: <code>{item.hash}</code></p>}
           {item.bytes !== undefined && <p>{item.bytes} bytes reported by native collection.</p>}
           {item.redirects?.length ? <p>Redirects: {item.redirects.join(' → ')}</p> : null}
@@ -651,10 +747,17 @@ export default function CustomIntegrationsSettingsTab() {
           <details><summary>Native source metadata</summary><pre>{JSON.stringify(item, null, 2)}</pre></details>
         </li>)}</ul>
       </section>}
+      {(unvisitedLinks.length > 0 || linkLimitReached) && <section className="ise-section" aria-label="Documentation links outside collection scope">
+        <h3>Documentation links</h3>
+        <p>Only explicitly supplied public URLs are collected. Links discovered in prose are not crawled or proof of all-linked-site coverage; supply required documentation explicitly or upload a text export.</p>
+        {linkLimitReached && <p>Link discovery limit reached. The displayed navigation links are bounded, not a complete site inventory; no additional links were fetched.</p>}
+        <ul className="custom-integration-source-evidence" aria-label="Unvisited documentation links">{unvisitedLinks.map((link, index) => <li key={`${link.url}:${index}`}><code>{link.url}</code> — {link.status === 'supplied' ? 'Explicitly supplied; inspect native collection status' : link.status === 'blocked_scheme' ? 'Unvisited — blocked link scheme' : 'Unvisited — outside supplied scope'}</li>)}</ul>
+      </section>}
       {definition && <>
         <section className="ise-section" aria-label="Draft preview">
           <h3>{definition.name}</h3>
           <p>{definition.description}</p>
+          {record?.active_recovery && <p role="alert">{record.active_recovery}</p>}
           <p>{record?.enabled ? 'An active version is installed. Connection changes require a new test and activation.' : 'Inactive draft. Review destinations and coverage before activation.'}</p>
           <h4>API destinations</h4>
           <ul aria-label="API destinations">{destinations.map(server => <li key={server}><code>{server}</code></li>)}</ul>
@@ -662,10 +765,18 @@ export default function CustomIntegrationsSettingsTab() {
           {!authentication && definition.auth.type === 'unsupported' && <p>Unsupported authentication contract. The catalog is retained for review, not treated as unauthenticated execution.</p>}
           {definition.auth.token_url && <p>Token URL: <code>{definition.auth.token_url}</code></p>}
           {definition.coverage ? <p className="custom-integration-coverage">
-            <strong>{definition.coverage.complete ? 'Inventory enumeration complete' : 'Incomplete inventory coverage'}</strong>
+            <strong>{proseDraft ? 'Prose inventory — exhaustiveness cannot be proven' : definition.coverage.complete ? 'Inventory enumeration complete' : 'Incomplete inventory coverage'}</strong>
             {' — '}{definition.coverage.source_count} sources; {definition.coverage.known_operations} known operations; {definition.coverage.unsupported_operations} unsupported operations.
             {definition.coverage.reference_documents !== undefined && <> {definition.coverage.reference_documents} reference documents (reference scope, not extra primary APIs).</>}
           </p> : <p>Inventory completeness has not been reported for this draft.</p>}
+          {proseDraft && <section aria-label="Prose extraction evidence">
+            <h4>Prose extraction and supplied scope</h4>
+            <p>Extraction: {coverage?.extraction_complete === true ? 'processed supplied prose' : 'incomplete'}. Structured-source union: {coverage?.structured_complete === true ? 'reconciled' : 'incomplete'}. All found operations remain in the catalog, including unsupported requirements; neither extraction nor a healthy test proves prose exhaustive.</p>
+            <p>{grounding?.matches_draft === true ? 'Native grounding matches this saved draft.' : 'Native grounding is unavailable or does not match this draft.'} A public diagnostic digest is not native proof or permission.</p>
+            {coverage?.limits && <p>Native processing limits: {coverage.limits.documents} documents; {coverage.limits.source_text_bytes} source-text bytes; {coverage.limits.request_bytes} request bytes; {coverage.limits.response_bytes} response bytes. Oversized extraction is rejected, not silently truncated; reduce the scope or supply a bounded text export.</p>}
+            {coverage?.blocking_gaps?.length ? <ul aria-label="Blocking prose gaps">{coverage.blocking_gaps.map((gap, index) => <li key={index}><strong>{gap.kind}</strong>: {gap.message}{gap.source_ids.length ? ` — sources: ${gap.source_ids.join(', ')}` : ''}</li>)}</ul> : <p>No blocking gaps reported for this supplied scope; exhaustiveness remains unknown.</p>}
+            {coverage?.grounded_catalog_digest && <p>Grounded catalog digest (public diagnostic only, not proof): <code>{coverage.grounded_catalog_digest}</code></p>}
+          </section>}
           <p>Inventory completeness is not execution coverage. Unsupported operations stay in the catalog; inspect diagnostics and source evidence before relying on coverage.</p>
           <h4>{definition.operations.length} documented operations</h4>
           <p>Select only GET/POST operations you have verified cannot change remote state. The HTTP verb alone is not proof of read-only behavior. Leave changes and uncertain operations unchecked so they require approval.</p>
@@ -836,13 +947,39 @@ export default function CustomIntegrationsSettingsTab() {
             <p>Legacy Python, SSH, MCP, proxy, query, and shell tools are blocked in this lane. Built-in standalone agents and built-in-only Network Architect runs are unchanged.</p>
             <p>Activate the integration before opting in. Turning this off leaves the standalone agent active.</p>
           </>}
+          {record?.active && !alreadyInstalled && <fieldset className="custom-integration-fields" aria-label="Replacement review" disabled={busy || generating}>
+            <legend>Review replacement</legend>
+            <p>Active revision {record.active_revision ?? 'unknown'} remains installed. Draft revision {record.revision} is separate until you test and activate this replacement.</p>
+            <p>Review operations, destinations, authentication, settings, side effects and newly exposed authority. Credential values are never part of this comparison.</p>
+            {record.replacement_review ? <>
+              <div><strong>Newly exposed authority</strong>
+                {Array.isArray(record.replacement_review.new_authority) && record.replacement_review.new_authority.length > 0
+                  ? <ul aria-label="Newly exposed authority">{record.replacement_review.new_authority.map((item, index) => <li key={index}>{typeof item === 'string' ? item
+                    : item && typeof item === 'object' && typeof item.reason === 'string' ? `${typeof item.operation_id === 'string' ? `${item.operation_id}: ` : ''}${item.reason}` : JSON.stringify(item)}</li>)}</ul>
+                  : <p>No additional authority reported by the native comparison.</p>}
+              </div>
+              <details><summary>Full native authority comparison</summary><pre>{JSON.stringify(record.replacement_review, null, 2)}</pre></details>
+            </> : <p>Native comparison unavailable. Reopen this integration before replacing it.</p>}
+            <label className="ise-checkbox-label"><input type="checkbox" checked={replacementAccepted} disabled={dirty || !record.tested || !record.test_receipt || !record.replacement_review}
+              onChange={event => setReplacementAcceptedKey(event.target.checked ? replacementReviewKey : null)} />I reviewed this replacement and its newly exposed authority</label>
+          </fieldset>}
+          {proseDraft && <section aria-label="Prose inventory review">
+            <p>Prose exhaustiveness cannot be proven. Review all operations found in the supplied scope, including unsupported contracts and source gaps. This acknowledgement grants no write permission and never bypasses exact native change approvals.</p>
+            {!proseReady && <p>Native grounding is missing, stale, or has unresolved extraction, structured-source, authentication or contract gaps. Supply missing nonsecret details and regenerate before reviewing this inventory.</p>}
+            <label className="ise-checkbox-label"><input type="checkbox" checked={Boolean(proseAcknowledged)} disabled={busy || generating || !proseReady} onChange={event => {
+              setProseReview({ scope: proseScope, checked: event.target.checked, changed: true }); setDirty(true);
+            }} />I reviewed the supplied prose inventory and understand that exhaustiveness cannot be proven</label>
+            {proseAcknowledged && (!savedProseAcknowledgement || proseAckChanged) && <p>Save this review, then run a fresh safe connection test for this exact revision before activation.</p>}
+          </section>}
           <div className="ise-actions">
             <button className="ise-btn-secondary" disabled={busy || generating} onClick={() => void save()}>Save draft</button>
             <button className="ise-btn-secondary" disabled={busy || generating || dirty || !record?.configured || !testOperation || authenticationUnavailable} onClick={() => void test()}>Test connection</button>
-            <button className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || record.enabled || !testOperation || authenticationUnavailable || definition.coverage?.complete === false} onClick={() => void activate()}>Activate</button>
-            {record?.enabled && <button className="ise-btn-secondary" disabled={busy} onClick={() => void disable()}>Disable integration</button>}
+            <button className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || !record.test_receipt || alreadyInstalled || Boolean(record.active && !replacementAccepted) || !testOperation || authenticationUnavailable || !coverageAllowsActivation} onClick={() => void activate()}>{record?.active ? 'Activate replacement' : 'Activate'}</button>
+            {record?.active && !record.enabled && <button className="ise-btn-secondary" disabled={busy || Boolean(record.active_recovery)} title={record.active_recovery ?? undefined} onClick={() => void setInstalledEnabled(true)}>Enable installed version</button>}
+            {record?.active_recovery && <p>Installed-version recovery is required. Configure, test, review and activate the exact replacement before enabling it; the native recovery message above explains why.</p>}
+            {record?.enabled && <button className="ise-btn-secondary" disabled={busy} onClick={() => void setInstalledEnabled(false)}>Disable integration</button>}
           </div>
-          {definition.coverage?.complete === false && <p>Resolve inventory diagnostics such as unresolved references, cycles, or conflicts, then reimport before activation. A successful health test does not complete the inventory.</p>}
+          {definition.coverage?.complete === false && !proseDraft && <p>Resolve inventory diagnostics such as unresolved references, cycles, or conflicts, then reimport before activation. A successful health test does not complete the inventory.</p>}
           <p>A successful connection test verifies that operation only—not every API in the inventory.</p>
         </section>
       </>}

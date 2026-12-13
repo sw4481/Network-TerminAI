@@ -312,13 +312,14 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
     method = req.get("method")
     params = req.get("params", {})
 
-    if method == "agent.custom_integration_builder_turn":
+    if method in {"agent.custom_integration_builder_turn", "agent.custom_integration_extract_documents"}:
         from ccie_sidecar.agents.custom_integrations_builder import (
-            BuilderRequestError, BuilderResponseError, BuilderUnavailableError, builder_turn,
+            BuilderRequestError, BuilderResponseError, BuilderUnavailableError, builder_turn, extract_documents,
         )
 
         try:
-            return {"id": req_id, "type": "done", "result": builder_turn(params)}
+            handler = extract_documents if method == "agent.custom_integration_extract_documents" else builder_turn
+            return {"id": req_id, "type": "done", "result": handler(params)}
         except (BuilderRequestError, BuilderResponseError, BuilderUnavailableError) as error:
             return {"id": req_id, "type": "error", "message": str(error)}
         except Exception:
@@ -1845,7 +1846,7 @@ def run_loop(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
             continue
 
         if builder_job and (not isinstance(req, dict) or req.get("method") not in {
-            "ping", "agent.custom_integration_builder_turn",
+            "ping", "agent.custom_integration_builder_turn", "agent.custom_integration_extract_documents",
         }):
             req_id = str(req.get("id", "")) if isinstance(req, dict) else ""
             stdout.write(json.dumps({"id": req_id, "type": "error",

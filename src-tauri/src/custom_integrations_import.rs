@@ -149,7 +149,7 @@ fn same_contract(left: &Value, right: &Value) -> bool {
     .all(|key| left[*key] == right[*key])
 }
 
-fn reconcile(definition: &mut Value) -> Result<(), String> {
+pub(super) fn reconcile(definition: &mut Value) -> Result<(), String> {
     let started = Instant::now();
     let mut operations: Vec<Value> = Vec::new();
     let mut warnings = Vec::new();
@@ -256,7 +256,7 @@ pub(super) enum Position {
 }
 
 /// Object member names are grammar only in spec objects, never in user-data maps.
-fn child_position(object: SpecObject, key: &str) -> Position {
+pub(super) fn child_position(object: SpecObject, key: &str) -> Position {
     use Position::{Array, Literal, Map, Object};
     use SpecObject::*;
     if key.starts_with("x-") {
@@ -632,7 +632,7 @@ struct Context<'a> {
 }
 impl Context<'_> {
     fn evidence(self, pointer: &str) -> Value {
-        json!({"source":self.source,"pointer":pointer,"hash":self.hash,"version":self.document["info"]["version"]})
+        json!({"source":self.source,"pointer":pointer,"hash":self.hash,"version":self.document["info"]["version"],"source_role":"reference"})
     }
 }
 
@@ -1021,7 +1021,7 @@ fn import_context(
             response_media.sort_by_key(Value::to_string);
             response_media.dedup();
             let mut evidence = vec![
-                json!({"source":source,"pointer":format!("{pointer}/{method}"),"hash":hash,"version":version}),
+                json!({"source":source,"pointer":format!("{pointer}/{method}"),"hash":hash,"version":version,"source_role":"primary"}),
             ];
             evidence.extend(references.iter().cloned());
             let entry = json!({"id":id,"documented_id":op["operationId"],"method":method.to_ascii_uppercase(),"path":path,
@@ -1073,7 +1073,7 @@ pub(super) fn basic_security(security: &Value, schemes: &Value) -> bool {
         })
 }
 
-fn finish(definition: &mut Value) -> Result<(), String> {
+pub(super) fn finish(definition: &mut Value) -> Result<(), String> {
     let started = Instant::now();
     let mut unsupported = 0;
     let mut test = Value::Null;

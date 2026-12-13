@@ -49,7 +49,7 @@ import { ZabbixApprovalModal, type ZabbixApprovalRequest } from "./ZabbixApprova
 import { WorkflowsApprovalModal, type WorkflowsApprovalRequest } from "./WorkflowsApprovalModal";
 import { TerminalFixApprovalModal } from "./TerminalFixApprovalModal";
 import { CustomIntegrationApprovalModal } from "./CustomIntegrationApprovalModal";
-import { customIntegrationsResolve, type CustomIntegrationApprovalRequest } from "../lib/customIntegrations";
+import { customIntegrationsResolve, customIntegrationsSelectFile, customIntegrationsListFiles, customIntegrationsRemoveFile, type CustomIntegrationApprovalRequest, type CustomIntegrationFileHandle } from "../lib/customIntegrations";
 import { useDiagramStore } from "../state/diagramStore";
 import { CodeBlock } from "./CodeBlock";
 import { ChatHistoryBrowser } from "./ChatHistoryBrowser";
@@ -232,6 +232,44 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     bucketKey ? s.streaming[bucketKey] : false
   );
   const error = useChatStore((s) => (bucketKey ? s.error[bucketKey] : null));
+
+  const fileIntegrationId = activeAgentForTab.startsWith("custom-integration-")
+    ? activeAgentForTab : null;
+  const fileEpoch = useRef(0);
+  const [fileState, setFileState] = useState<{ owner: string | null; files: CustomIntegrationFileHandle[]; busy: boolean; error: string }>({ owner: null, files: [], busy: false, error: "" });
+  const selectedFiles = fileState.owner === bucketKey ? fileState.files : [];
+  const fileBusy = fileState.owner === bucketKey && fileState.busy;
+  const fileError = fileState.owner === bucketKey ? fileState.error : "";
+  useEffect(() => {
+    const epoch = ++fileEpoch.current;
+    setFileState({ owner: bucketKey, files: [], busy: Boolean(fileIntegrationId && bucketKey && isOpen), error: "" });
+    if (fileIntegrationId && bucketKey && isOpen) {
+      void customIntegrationsListFiles(fileIntegrationId).then(files => {
+        if (fileEpoch.current === epoch) setFileState({ owner: bucketKey, files: files ?? [], busy: false, error: "" });
+      }).catch(cause => {
+        if (fileEpoch.current === epoch) setFileState({ owner: bucketKey, files: [], busy: false, error: `Could not list staged files: ${String(cause)}. Select the integration again to refresh.` });
+      });
+    }
+    return () => { ++fileEpoch.current; };
+  }, [fileIntegrationId, bucketKey, isOpen]);
+
+  async function changeStagedFile(handleId?: string) {
+    if (!fileIntegrationId || !bucketKey || fileBusy || streaming || awaitingCheckpoint) return;
+    const owner = bucketKey;
+    const epoch = ++fileEpoch.current;
+    setFileState(current => ({ owner, files: current.owner === owner ? current.files : [], busy: true, error: "" }));
+    try {
+      const selected = handleId
+        ? (await customIntegrationsRemoveFile(fileIntegrationId, handleId), null)
+        : await customIntegrationsSelectFile(fileIntegrationId);
+      if (fileEpoch.current !== epoch) return;
+      setFileState(current => ({ owner, busy: false, error: "", files: handleId
+        ? current.files.filter(file => file.id !== handleId)
+        : selected ? [...current.files.filter(file => file.id !== selected.id), selected] : current.files }));
+    } catch (cause) {
+      if (fileEpoch.current === epoch) setFileState(current => ({ ...current, busy: false, error: `File attachment failed: ${String(cause)}. Select the file again or refresh this integration.` }));
+    }
+  }
 
   const addMessage = useChatStore((s) => s.addMessage);
   const appendToken = useChatStore((s) => s.appendToken);
@@ -715,6 +753,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       addCodeBlock(code);
     } else if (event.type === "tool_result") {
       streamedGenerationRef.current[keyForTurn] = false;
+      if (turn?.execution === "custom-read") {
+        // Untrusted response data stays literal text, not HTML or a download capability.
+        addMessage(keyForTurn, { id: crypto.randomUUID(), role: "tool_result", content: event.result, timestamp: Date.now() });
+      }
       if (event.success) {
         updateLastCodeBlock({ status: "success", output: event.result });
       } else {
@@ -1048,7 +1090,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       terminalAttachRequested,
     );
     userMessage = terminalRequest.message;
-    if (!userMessage || !tabId || !bucketKey || streaming || awaitingCanvasHistory) return;
+    if (!userMessage || !tabId || !bucketKey || streaming || awaitingCanvasHistory || fileBusy) return;
     const existingTurn = reactCodeTurns.current[bucketKey];
     if (existingTurn && (!existingTurn.settled || existingTurn.cancelling)) return;
 
@@ -1886,6 +1928,18 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               }}>{title} — Remove</button>;
             })}
           </div>}
+          {fileIntegrationId && <section className="custom-integration-files" aria-label="Integration file attachments" aria-busy={fileBusy}>
+            <button type="button" onClick={() => void changeStagedFile()} disabled={!tabId || streaming || awaitingCheckpoint || fileBusy}>Attach file</button>
+            <small>Native selection only. Up to 8 files, 256 KiB each; handles expire after 5 minutes. File metadata is available to this integration, including opted-in Architect runs. Attaching does not upload or approve a change.</small>
+            {fileBusy && <p role="status">Waiting for native file metadata, selection, or removal…</p>}
+            {selectedFiles.length > 0 && <ul aria-label="Staged files">{selectedFiles.map(file => <li key={file.id}>
+              <strong>{file.filename}</strong><span>{file.size} bytes · expires {new Date(file.expires_at_ms).toLocaleTimeString()}</span>
+              <code>SHA-256 {file.sha256}</code>
+              <button type="button" aria-label={`Remove ${file.filename}`} onClick={() => void changeStagedFile(file.id)} disabled={streaming || awaitingCheckpoint || fileBusy}>Remove</button>
+            </li>)}</ul>}
+            {fileError && <p role="alert">{fileError}</p>}
+          </section>}
+          {activeAgentForTab === "network-architect" && <p className="custom-integration-files-help">For files, select the integration’s standalone agent above, attach the file, then return to Architect. Only opted-in integrations can use the staged metadata here.</p>}
           <form className="agent-input" onSubmit={handleSend} aria-busy={awaitingCanvasHistory}>
             {activeAgentForTab === "network-architect" && (
               <button
@@ -1930,7 +1984,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
                 ■ Stop
               </button>
             ) : (
-              <button type="submit" disabled={!input.trim() || !tabId || isListening || awaitingCheckpoint || awaitingCanvasHistory} title={awaitingCanvasHistory ? "Loading saved conversation…" : undefined}>
+              <button type="submit" disabled={!input.trim() || !tabId || isListening || awaitingCheckpoint || awaitingCanvasHistory || fileBusy} title={awaitingCanvasHistory ? "Loading saved conversation…" : undefined}>
                 Send
               </button>
             )}

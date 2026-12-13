@@ -15,10 +15,19 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(test)]
+#[path = "custom_integrations_issue_32_tests.rs"]
+mod issue_32_tests;
+
 #[path = "custom_integrations_auth.rs"]
 mod auth;
 #[path = "custom_integrations_builder.rs"]
 pub mod builder;
+#[path = "custom_integrations_files.rs"]
+pub(crate) mod files;
+#[path = "custom_integrations_serialization.rs"]
+mod serialization;
+pub use files::FileHandle;
 
 pub const ID_PREFIX: &str = "custom-integration-";
 pub(crate) const VAULT_OWNER_KEY: &str = "ccie_native_integration_id";
@@ -38,6 +47,20 @@ pub struct Record {
     pub authentication: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<Value>,
+    #[serde(default)]
+    pub active_values: Value,
+    #[serde(default)]
+    pub active_revision: Option<u64>,
+    #[serde(default)]
+    pub active_tested: bool,
+    #[serde(default)]
+    pub replacement_review: Value,
+    #[serde(default)]
+    pub test_receipt: Option<String>,
+    #[serde(default)]
+    pub has_pending_replacement: bool,
+    #[serde(default)]
+    pub active_recovery: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +78,23 @@ struct Stored {
     credential_context: Option<String>,
     #[serde(default)]
     no_auth: bool,
+    #[serde(default)]
+    active_connection: Option<ConnectionState>,
+    #[serde(default)]
+    test_receipt: Option<String>,
+    #[serde(default)]
+    retired_secret_ids: Vec<String>,
+}
+
+/// Immutable connection half of the active definition. Never serialized to IPC.
+#[derive(Clone, Serialize, Deserialize)]
+struct ConnectionState {
+    values: Value,
+    configured: bool,
+    secret_id: Option<String>,
+    generation: u64,
+    credential_context: Option<String>,
+    no_auth: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +103,8 @@ struct Stamp {
     generation: u64,
     credential_version: String,
     vault_session: String,
+    #[serde(default)]
+    secret_id: Option<String>,
 }
 
 /// Native-owned run lease. This is never accepted from model arguments or IPC.
@@ -90,6 +132,10 @@ pub struct ApprovalPreview {
     pub headers: Value,
     pub body: Value,
     pub has_body: bool,
+    pub content_type: Option<String>,
+    pub serialized_body: Value,
+    pub body_sha256: Option<String>,
+    pub files: Vec<FileHandle>,
     pub summary: String,
     pub expires_at_ms: u64,
 }
@@ -99,6 +145,10 @@ struct NativeRequest {
     method: reqwest::Method,
     url: url::Url,
     body: Option<Zeroizing<Vec<u8>>>,
+    content_type: Option<String>,
+    public_body: Value,
+    serialized_body: Value,
+    files: Vec<FileHandle>,
     headers: reqwest::header::HeaderMap,
     auth: auth::Plan,
     approved_change: bool,
@@ -109,11 +159,21 @@ struct NativeRequest {
 pub struct Runtime {
     db: Arc<Mutex<Connection>>,
     vault: Arc<VaultState>,
+    files: Arc<Mutex<files::Store>>,
 }
 
 impl Runtime {
     pub fn new(db: Arc<Mutex<Connection>>, vault: Arc<VaultState>) -> Result<Self, String> {
-        Ok(Self { db, vault })
+        Ok(Self {
+            db,
+            vault,
+            files: Arc::new(Mutex::new(files::Store::default())),
+        })
+    }
+
+    pub(crate) fn with_files(mut self, files: Arc<Mutex<files::Store>>) -> Self {
+        self.files = files;
+        self
     }
 
     fn load(&self, id: &str) -> Result<(Stored, String), String> {
@@ -128,8 +188,138 @@ impl Runtime {
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Integration not found".to_string())?;
-        let stored = serde_json::from_str(&text).map_err(|_| "Invalid integration state")?;
-        Ok((stored, text))
+        Ok((Self::decode(&text)?, text))
+    }
+
+    fn decode(text: &str) -> Result<Stored, String> {
+        let mut stored: Stored =
+            serde_json::from_str(text).map_err(|_| "Invalid integration state")?;
+        // Old configure replaced the only connection and disabled the active
+        // definition. Never invent its missing connection from that candidate.
+        if let Some(active) = &stored.record.active {
+            if stored.active_connection.is_none() {
+                let matching = stored.record.configured
+                    && stored
+                        .active_stamp
+                        .as_ref()
+                        .is_some_and(|s| s.generation == stored.generation)
+                    && stored.credential_context.as_ref().map_or_else(
+                        || active == &stored.record.draft,
+                        |old| {
+                            auth::context(active, &stored.record.values)
+                                .is_ok_and(|current| auth::compatible_context(old, &current))
+                        },
+                    );
+                if matching {
+                    stored.active_connection = Some(Self::connection(&stored));
+                } else {
+                    stored.record.enabled = false;
+                    stored.record.architect_enabled = false;
+                }
+            }
+        }
+        if let Some(stamp) = &mut stored.tested {
+            if stamp.secret_id.is_none() && !stored.no_auth {
+                stamp.secret_id = stored.secret_id.clone();
+            }
+        }
+        if let Some(stamp) = &mut stored.active_stamp {
+            if stamp.secret_id.is_none() {
+                stamp.secret_id = stored
+                    .active_connection
+                    .as_ref()
+                    .and_then(|c| c.secret_id.clone());
+            }
+        }
+        Ok(stored)
+    }
+
+    fn connection(stored: &Stored) -> ConnectionState {
+        ConnectionState {
+            values: stored.record.values.clone(),
+            configured: stored.record.configured,
+            secret_id: stored.secret_id.clone(),
+            generation: stored.generation,
+            credential_context: stored.credential_context.clone(),
+            no_auth: stored.no_auth,
+        }
+    }
+
+    fn active_view(stored: &Stored) -> Result<Stored, String> {
+        let connection = stored
+            .active_connection
+            .as_ref()
+            .ok_or("Integration is not active")?;
+        let mut active = stored.clone();
+        active.record.draft = stored
+            .record
+            .active
+            .clone()
+            .ok_or("Integration is not active")?;
+        active.record.values = connection.values.clone();
+        active.record.configured = connection.configured;
+        active.secret_id = connection.secret_id.clone();
+        active.generation = connection.generation;
+        active.credential_context = connection.credential_context.clone();
+        active.no_auth = connection.no_auth;
+        Ok(active)
+    }
+
+    fn installed_credential_owner(stored: &Stored) -> Option<(&Value, &Value)> {
+        let secret = stored.secret_id.as_ref()?;
+        let active = stored.active_connection.as_ref()?;
+        if active.secret_id.as_ref() != Some(secret) {
+            return None;
+        }
+        Some((stored.record.active.as_ref()?, &active.values))
+    }
+
+    fn retire(stored: &mut Stored, secret: Option<String>) {
+        if let Some(id) = secret {
+            if stored.secret_id.as_ref() != Some(&id)
+                && stored
+                    .active_connection
+                    .as_ref()
+                    .and_then(|c| c.secret_id.as_ref())
+                    != Some(&id)
+                && !stored.retired_secret_ids.contains(&id)
+            {
+                stored.retired_secret_ids.push(id);
+            }
+        }
+    }
+
+    fn cleanup_retired(&self, id: &str, outcome: &str) -> Result<(), String> {
+        let (mut stored, old) = self.load(id)?;
+        let previous = stored.retired_secret_ids.clone();
+        let mut failed = false;
+        stored.retired_secret_ids.retain(|id| {
+            if stored.secret_id.as_ref() == Some(id)
+                || stored
+                    .active_connection
+                    .as_ref()
+                    .and_then(|c| c.secret_id.as_ref())
+                    == Some(id)
+            {
+                return false; // A live reference is never deleted.
+            }
+            match self.vault.store.delete_secret_strict(&self.db.lock(), id) {
+                Ok(()) | Err(crate::vault::VaultError::SecretNotFound) => false,
+                Err(_) => {
+                    failed = true;
+                    true
+                }
+            }
+        });
+        if previous != stored.retired_secret_ids {
+            self.write(&stored, Some(&old)).map_err(|_| {
+                format!("{outcome}; credential cleanup bookkeeping changed; refresh and retry")
+            })?;
+        }
+        if failed {
+            return Err(format!("{outcome}; obsolete credential ciphertext cleanup failed. Revoked references remain tracked; retry saving configuration or clearing credentials."));
+        }
+        Ok(())
     }
 
     fn write(&self, stored: &Stored, expected: Option<&str>) -> Result<(), String> {
@@ -169,7 +359,12 @@ impl Runtime {
                 revision,
                 generation: stored.generation,
                 credential_version: "no-auth".into(),
-                vault_session: "no-auth".into(),
+                vault_session: {
+                    static SESSION: std::sync::LazyLock<String> =
+                        std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+                    SESSION.clone()
+                },
+                secret_id: None,
             });
         }
         let envelope = stored.record.values["vault_envelope_id"]
@@ -194,11 +389,27 @@ impl Runtime {
             generation: stored.generation,
             credential_version: version,
             vault_session: session,
+            secret_id: Some(secret.to_owned()),
         })
     }
 
     fn public(&self, stored: &Stored) -> Record {
         let mut record = stored.record.clone();
+        let grounding_matches = record
+            .builder
+            .as_ref()
+            .and_then(|state| state.get("prose_grounding"))
+            .filter(|proof| proof.is_object())
+            .map(|proof| builder::prose::matches_draft(&record.draft, proof));
+        if let Some(matches) = grounding_matches {
+            if let Some(proof) = record
+                .builder
+                .as_mut()
+                .and_then(|state| state.get_mut("prose_grounding"))
+            {
+                proof["matches_draft"] = json!(matches);
+            }
+        }
         record.tested = stored.tested.as_ref().is_some_and(|stamp| {
             self.stamp(stored, record.revision)
                 .is_ok_and(|current| current == *stamp)
@@ -216,14 +427,160 @@ impl Runtime {
                     .as_ref()
                     .and_then(|d| auth::context(d, &record.values).ok())
             });
-            let changed = auth::context(&record.draft, &record.values)
-                .map_or(true, |current| previous.as_ref() != Some(&current));
+            let changed = auth::context(&record.draft, &record.values).map_or(true, |current| {
+                previous
+                    .as_ref()
+                    .is_none_or(|old| !auth::compatible_context(old, &current))
+            });
             record.authentication["requires_reentry"] = json!(changed);
             if changed {
-                record.authentication["reentry_reason"] = json!("Destination/authentication settings changed; re-enter every credential field before reuse.");
+                record.authentication["reentry_reason"] = json!("Destination/authentication requirements changed; configure credentials for changed realms. Untouched compatible credentials are preserved.");
+            }
+        }
+        record.active_values = stored
+            .active_connection
+            .as_ref()
+            .map(|c| c.values.clone())
+            .unwrap_or(Value::Null);
+        record.active_revision = stored.active_stamp.as_ref().map(|s| s.revision);
+        record.active_tested = self.check_active(stored).is_ok();
+        record.active_recovery = (record.active.is_some() && stored.active_connection.is_none())
+            .then(|| "The legacy installed connection cannot be recovered safely. Configure, test and explicitly activate the candidate, then enable it.".to_owned());
+        record.test_receipt = if record.tested {
+            stored.test_receipt.clone()
+        } else {
+            None
+        };
+        record.replacement_review = Self::replacement_review(stored);
+        let credentials_changed = stored.active_connection.as_ref().is_some_and(|active| {
+            stored.secret_id != active.secret_id
+                || (!stored.no_auth
+                    && stored.secret_id.as_ref().is_none_or(|id| {
+                        self.vault
+                            .store
+                            .secret_version(&self.db.lock(), id)
+                            .ok()
+                            .as_ref()
+                            != stored
+                                .active_stamp
+                                .as_ref()
+                                .map(|stamp| &stamp.credential_version)
+                    }))
+        });
+        record.has_pending_replacement = record.active.is_some()
+            && (credentials_changed
+                || stored
+                    .active_stamp
+                    .as_ref()
+                    .is_none_or(|stamp| stamp.revision != record.revision)
+                || stored.active_connection.as_ref().is_none_or(|active| {
+                    active.generation != stored.generation
+                        || active.values != record.values
+                        || active.no_auth != stored.no_auth
+                        || active.configured != record.configured
+                })
+                || record.active.as_ref() != Some(&record.draft));
+        if record.replacement_review.is_object() {
+            record.replacement_review["auth"]["credentials_changed"] = json!(credentials_changed);
+            record.replacement_review["configuration_generation_changed"] = json!(stored
+                .active_connection
+                .as_ref()
+                .is_some_and(|active| active.generation != stored.generation));
+            if credentials_changed {
+                record.replacement_review["auth"]["changed"] = json!(true);
+                for op in record.draft["operations"].as_array().into_iter().flatten() {
+                    record.replacement_review["new_authority"].as_array_mut().unwrap().push(json!({"operation_id":op["id"],"reason":"Credential identity/version changed; review the replacement principal"}));
+                }
             }
         }
         record
+    }
+
+    fn replacement_review(stored: &Stored) -> Value {
+        let Ok(active) = Self::active_view(stored) else {
+            return Value::Null;
+        };
+        let before = &active.record.draft;
+        let after = &stored.record.draft;
+        let operations = |d: &Value| d["operations"].as_array().cloned().unwrap_or_default();
+        // ponytail: pairwise review is bounded by the 2 MiB definition limit;
+        // index operation IDs if measured review latency warrants it.
+        let old = operations(before);
+        let new = operations(after);
+        let added = new
+            .iter()
+            .filter(|op| !old.iter().any(|p| p["id"] == op["id"]))
+            .cloned()
+            .collect::<Vec<_>>();
+        let removed = old
+            .iter()
+            .filter(|op| !new.iter().any(|p| p["id"] == op["id"]))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut changed = Vec::new();
+        let mut effects = Vec::new();
+        let mut authority = Vec::new();
+        let classification = |op: &Value, values: &Value| json!({"method":op["method"],"read_only":op["read_only"],"automatic_read":op["read_only"] == true && values["reviewed_reads"].as_array().is_some_and(|a| a.contains(&op["id"]))});
+        let before_auth = auth::context(before, &active.record.values)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null);
+        let after_auth = auth::context(after, &stored.record.values)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null);
+        let settings = |d: &Value, values: &Value| json!({"fields":d["fields"],"values":values["settings"],"tls":values["tls"]});
+        let before_settings = settings(before, &active.record.values);
+        let after_settings = settings(after, &stored.record.values);
+        for op in &new {
+            let previous = old.iter().find(|p| p["id"] == op["id"]);
+            if let Some(previous) = previous {
+                if previous != op {
+                    changed.push(json!({"operation_id":op["id"],"before":previous,"after":op}));
+                }
+                let left = classification(previous, &active.record.values);
+                let right = classification(op, &stored.record.values);
+                if left != right {
+                    effects.push(json!({"operation_id":op["id"],"before":left,"after":right}));
+                }
+            }
+            if previous != Some(op)
+                || before_auth != after_auth
+                || before_settings != after_settings
+            {
+                authority.push(json!({"operation_id":op["id"],"reason":if previous.is_none() {"Added documented operation"} else {"Operation, destination, authentication, settings or side-effect authority changed; review before replacement"}}));
+            } else if previous.is_some_and(|p| {
+                classification(p, &active.record.values)
+                    != classification(op, &stored.record.values)
+            }) {
+                authority.push(
+                    json!({"operation_id":op["id"],"reason":"Automatic-read authority changed"}),
+                );
+            }
+        }
+        let destinations = |d: &Value, values: &Value| {
+            let mut result = std::collections::BTreeSet::new();
+            for op in operations(d) {
+                if let Some(id) = op["id"].as_str() {
+                    if let Ok(url) = route(d, id) {
+                        result.insert(url.to_string());
+                    }
+                    if let Ok(plan) = auth::plan(d, &op, values) {
+                        if let Some(url) = plan.oauth["token_url"].as_str() {
+                            result.insert(url.to_owned());
+                        }
+                    }
+                }
+            }
+            result.into_iter().collect::<Vec<_>>()
+        };
+        let before_destinations = destinations(before, &active.record.values);
+        let after_destinations = destinations(after, &stored.record.values);
+        json!({"operations":{"added":added,"removed":removed,"changed":changed},
+            "destinations":{"changed":before_destinations != after_destinations,"before":before_destinations,"after":after_destinations},
+            "auth":{"changed":before_auth != after_auth,"before":before_auth,"after":after_auth,"requires_reentry":stored.credential_context.as_ref().is_some_and(|old|auth::context(after,&stored.record.values).map_or(true,|current|!auth::compatible_context(old,&current)))},
+            "settings":{"changed":before_settings != after_settings,"before":before_settings,"after":after_settings},
+            "side_effects":effects,"new_authority":authority})
     }
 
     fn empty() -> Stored {
@@ -240,6 +597,13 @@ impl Runtime {
                 revision: 0,
                 authentication: Value::Null,
                 builder: None,
+                active_values: Value::Null,
+                active_revision: None,
+                active_tested: false,
+                replacement_review: Value::Null,
+                test_receipt: None,
+                has_pending_replacement: false,
+                active_recovery: None,
             },
             secret_id: None,
             generation: 0,
@@ -249,6 +613,9 @@ impl Runtime {
             active_stamp: None,
             credential_context: None,
             no_auth: false,
+            active_connection: None,
+            test_receipt: None,
+            retired_secret_ids: Vec::new(),
         }
     }
 
@@ -289,11 +656,7 @@ impl Runtime {
         };
         texts
             .into_iter()
-            .map(|text| {
-                let stored: Stored =
-                    serde_json::from_str(&text).map_err(|_| "Invalid integration state")?;
-                Ok(self.public(&stored))
-            })
+            .map(|text| Ok(self.public(&Self::decode(&text)?)))
             .collect()
     }
 
@@ -304,6 +667,31 @@ impl Runtime {
         credentials: Value,
     ) -> Result<Record, String> {
         let (mut stored, old) = self.load(id)?;
+        for key in ["vault_envelope_id", "reviewed_reads"] {
+            if values.get(key).is_none() {
+                if let Some(previous) = stored.record.values.get(key) {
+                    values[key] = previous.clone();
+                }
+            }
+        }
+        let mut settings_values = stored.record.values["settings"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        settings_values.retain(|id, _| {
+            stored.record.draft["fields"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|f| f["source_id"] == id.as_str()))
+        });
+        if let Some(supplied) = values.get("settings") {
+            settings_values.extend(
+                supplied
+                    .as_object()
+                    .ok_or("Settings must be a typed JSON object")?
+                    .clone(),
+            );
+        }
+        values["settings"] = json!(settings_values);
         let settings = builder::settings(&stored.record.draft, &values)?;
         if values.get("auth").is_none() {
             values["auth"] = stored
@@ -312,6 +700,13 @@ impl Runtime {
                 .get("auth")
                 .cloned()
                 .unwrap_or(json!({}));
+            if let Some(selections) = values["auth"]["selections"].as_object_mut() {
+                selections.retain(|id, _| {
+                    stored.record.draft["operations"]
+                        .as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op["id"] == id.as_str()))
+                });
+            }
         }
         let (authentication, plans) = auth::configuration(&stored.record.draft, &values)?;
         let no_auth = plans.is_empty();
@@ -349,24 +744,49 @@ impl Runtime {
             values.get("tls"),
             &stored.record.values["tls"],
         )?;
-        let canonical = json!({"vault_envelope_id":envelope,"reviewed_reads":reads,"settings":settings,"auth":authentication,"tls":tls});
+        let mut canonical = json!({"vault_envelope_id":envelope,"reviewed_reads":reads,"settings":settings,"auth":authentication,"tls":tls});
+        if stored.record.draft["coverage"]["kind"] == "prose_unproven" {
+            let compatible = stored.record.values["prose_inventory_ack"] == true
+                && stored.record.values["prose_inventory_revision"] == stored.record.revision
+                && stored
+                    .record
+                    .builder
+                    .as_ref()
+                    .and_then(|state| state.get("prose_grounding"))
+                    .is_some_and(|proof| {
+                        builder::prose::matches_draft(&stored.record.draft, proof)
+                    });
+            canonical["prose_inventory_ack"] = json!(values
+                .get("prose_inventory_ack")
+                .map_or(compatible, |value| value == true));
+            canonical["prose_inventory_revision"] = json!(stored.record.revision);
+        }
         let context = auth::context(&stored.record.draft, &canonical)?;
-        let previous_context = stored.credential_context.clone().or_else(|| {
-            stored
-                .record
-                .active
-                .as_ref()
-                .and_then(|d| auth::context(d, &stored.record.values).ok())
-        });
+        // Legacy flat ciphertext has no scheme namespace. Its immutable
+        // installed owner, when the reference matches exactly, supplies the
+        // original realm before we compare it with a mutable candidate.
+        let previous_context = Self::installed_credential_owner(&stored)
+            .and_then(|(definition, values)| auth::context(definition, values).ok())
+            .or_else(|| stored.credential_context.clone());
         let previous = stored.secret_id.clone();
-        let mut secrets = if stored.record.configured && previous_context.as_ref() == Some(&context)
-        {
+        let compatible = previous_context
+            .as_ref()
+            .is_some_and(|old| auth::compatible_context(old, &context));
+        let mut secrets = if stored.record.configured {
             // Missing/corrupt ciphertext can be replaced with a complete fresh
             // payload; the required-field merge still rejects blank reuse.
             self.read_credentials(&stored).unwrap_or_default()
         } else {
             auth::Secrets::default()
         };
+        let previous_payload = Zeroizing::new(
+            serde_json::to_vec(&secrets).map_err(|_| "Invalid native credential payload")?,
+        );
+        if let Some(previous) = &previous_context {
+            secrets.retain_compatible(previous, &context);
+        } else {
+            secrets = auth::Secrets::default();
+        }
         let complete_flat = credentials.get("schemes").is_none()
             && ["username", "password"].iter().all(|name| {
                 credentials[*name]
@@ -379,12 +799,15 @@ impl Runtime {
                 .flatten()
         });
         secrets.merge(credentials, &plans, legacy_id.as_deref())?;
+        let bytes = Zeroizing::new(
+            serde_json::to_vec(&secrets).map_err(|_| "Invalid native credential payload")?,
+        );
+        let reuse = !no_auth && compatible && previous.is_some() && *bytes == *previous_payload;
         stored.secret_id = if no_auth {
             None
+        } else if reuse {
+            previous.clone()
         } else {
-            let bytes = Zeroizing::new(
-                serde_json::to_vec(&secrets).map_err(|_| "Invalid native credential payload")?,
-            );
             let added = self
                 .vault
                 .store
@@ -407,28 +830,40 @@ impl Runtime {
         stored.credential_context = Some(context);
         stored.record.values = canonical;
         stored.record.configured = true;
-        stored.record.enabled = false;
-        stored.record.architect_enabled = false;
         stored.generation = stored
             .generation
             .checked_add(1)
             .ok_or("Configuration generation exhausted")?;
         stored.tested = None;
+        Self::retire(&mut stored, previous);
         if let Err(error) = self.write(&stored, Some(&old)) {
-            if let Some(id) = &stored.secret_id {
-                let _ = self.vault.store.delete_secret(&self.db.lock(), id);
+            if !reuse {
+                if let Some(id) = &stored.secret_id {
+                    if self
+                        .vault
+                        .store
+                        .delete_secret_strict(&self.db.lock(), id)
+                        .is_err()
+                    {
+                        return Err(format!("{error}; draft was not saved and newly allocated credential ciphertext cleanup failed; remove the unused integration-owned entry in Vault"));
+                    }
+                }
             }
             return Err(error);
         }
-        if let Some(id) = previous {
-            let _ = self.vault.store.delete_secret(&self.db.lock(), &id);
-        }
+        self.cleanup_retired(id, "Draft configuration saved")?;
         Ok(self.public(&stored))
     }
 
     pub fn clear_credentials(&self, id: &str) -> Result<Record, String> {
         let (mut stored, old) = self.load(id)?;
-        let previous = stored.secret_id.take();
+        let mut previous = stored.secret_id.take().into_iter().collect::<HashSet<_>>();
+        if let Some(active) = &mut stored.active_connection {
+            previous.extend(active.secret_id.take());
+            active.configured = false;
+            active.no_auth = false;
+            active.credential_context = None;
+        }
         stored.no_auth = false;
         stored.credential_context = None;
         stored.record.configured = false;
@@ -448,11 +883,13 @@ impl Runtime {
             .architect_epoch
             .checked_add(1)
             .ok_or("Architect revocation epoch exhausted")?;
-        // Revoke persisted authority before best-effort deletion of ciphertext.
-        self.write(&stored, Some(&old))?;
-        if let Some(id) = previous {
-            let _ = self.vault.store.delete_secret(&self.db.lock(), &id);
+        for id in previous {
+            Self::retire(&mut stored, Some(id));
         }
+        stored.test_receipt = None;
+        // Persist revocation and retired references before any keyring cleanup.
+        self.write(&stored, Some(&old))?;
+        self.cleanup_retired(id, "Credentials revoked")?;
         Ok(self.public(&stored))
     }
 
@@ -470,19 +907,34 @@ impl Runtime {
             .read_secret(&self.db.lock(), &self.vault.lock, id)
             .map_err(|_| "Vault is locked or native credentials are unavailable")?;
         let mut secrets = auth::Secrets::decode(&bytes)?;
-        secrets.bind_legacy(
-            stored
-                .record
-                .active
-                .as_ref()
-                .unwrap_or(&stored.record.draft),
-            &stored.record.values,
-        )?;
+        let owner = Self::installed_credential_owner(stored);
+        let known = owner.is_some()
+            || stored.credential_context.as_ref().is_some_and(|previous| {
+                auth::context(&stored.record.draft, &stored.record.values)
+                    .is_ok_and(|current| auth::compatible_context(previous, &current))
+            });
+        let (definition, values) = owner.unwrap_or((&stored.record.draft, &stored.record.values));
+        secrets.bind_legacy(definition, values, known)?;
         Ok(secrets)
     }
 
+    /// Compatibility for trusted native callers needing the sanitized API response.
     pub async fn test_connection(&self, id: &str) -> Result<Value, String> {
-        let (stored, _) = self.load(id)?;
+        self.test_snapshot(id).await.map(|(result, _)| result)
+    }
+
+    pub async fn test_candidate(&self, id: &str) -> Result<Value, String> {
+        self.test_snapshot(id).await.map(|(_, receipt)| receipt)
+    }
+
+    async fn test_snapshot(&self, id: &str) -> Result<(Value, Value), String> {
+        let (mut stored, old) = self.load(id)?;
+        // A newer attempt supersedes all earlier completions, even when the
+        // definition/configuration is identical and the newer test fails.
+        let receipt = uuid::Uuid::new_v4().to_string();
+        stored.tested = None;
+        stored.test_receipt = Some(receipt.clone());
+        self.write(&stored, Some(&old))?;
         if !stored.record.configured {
             return Err("Configure the integration before testing".into());
         }
@@ -494,9 +946,13 @@ impl Runtime {
                 .and_then(|definition| auth::context(definition, &stored.record.values).ok())
         });
         let current = auth::context(&stored.record.draft, &stored.record.values)?;
-        if previous.as_ref() != Some(&current) {
+        if previous
+            .as_ref()
+            .is_none_or(|old| !auth::compatible_context(old, &current))
+        {
             return Err("Draft destination or authentication context changed; re-enter credentials and configure before testing".into());
         }
+        builder::settings(&stored.record.draft, &stored.record.values)?;
         let stamp = self.stamp(&stored, stored.record.revision)?;
         let operation = stored.record.draft["test_operation"]
             .as_str()
@@ -511,22 +967,59 @@ impl Runtime {
             operation,
             json!({}),
             &stored.record.values,
+            None,
         )?;
         let result = self.fetch(&stored, request, &stamp, None).await?;
         let (mut current, old) = self.load(id)?;
-        if self.stamp(&current, current.record.revision)? != stamp {
-            return Err("Configuration changed during the connection test".into());
+        if self.stamp(&current, current.record.revision)? != stamp
+            || current.test_receipt.as_ref() != Some(&receipt)
+        {
+            return Err("Configuration or test attempt changed during the connection test".into());
         }
         current.tested = Some(stamp);
         self.write(&current, Some(&old))?;
-        Ok(result)
+        Ok((
+            result,
+            json!({"ok":true,"revision":current.record.revision,"test_receipt":receipt,
+            "message":"Connection succeeded for the reviewed test operation. This does not verify every API in the inventory."}),
+        ))
     }
 
+    /// Trusted Rust compatibility convenience; never exposed to renderer/model IPC.
     pub fn activate(&self, id: &str) -> Result<Record, String> {
+        self.activate_snapshot(id, None)
+    }
+
+    pub fn activate_checked(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        test_receipt: &str,
+    ) -> Result<Record, String> {
+        self.activate_snapshot(id, Some((expected_revision, test_receipt)))
+    }
+
+    fn activate_snapshot(&self, id: &str, expected: Option<(u64, &str)>) -> Result<Record, String> {
         let (mut stored, old) = self.load(id)?;
-        if stored.record.draft["coverage"]["complete"] == false {
-            return Err("Import coverage is incomplete; resolve source/reference diagnostics before activation".into());
+        if let Some((revision, receipt)) = expected {
+            if stored.record.revision != revision || stored.test_receipt.as_deref() != Some(receipt)
+            {
+                return Err(
+                    "Draft or test receipt changed; reopen, test and review this exact revision"
+                        .into(),
+                );
+            }
         }
+        builder::prose::activation_coverage(
+            &stored.record.draft,
+            &stored.record.values,
+            stored.record.revision,
+            stored
+                .record
+                .builder
+                .as_ref()
+                .and_then(|state| state.get("prose_grounding")),
+        )?;
         let stamp = self.stamp(&stored, stored.record.revision)?;
         if stored.tested.as_ref() != Some(&stamp) {
             return Err(
@@ -534,14 +1027,24 @@ impl Runtime {
                     .into(),
             );
         }
+        let previous = stored
+            .active_connection
+            .as_ref()
+            .and_then(|c| c.secret_id.clone());
+        stored.active_connection = Some(Self::connection(&stored));
         stored.record.active = Some(stored.record.draft.clone());
+        Self::retire(&mut stored, previous);
         stored.revocation_epoch = stored
             .revocation_epoch
             .checked_add(1)
             .ok_or("Run revocation epoch exhausted")?;
-        stored.record.enabled = true;
+        if expected.is_none() || stored.active_stamp.is_none() {
+            stored.record.enabled = true;
+        }
         stored.active_stamp = Some(stamp);
+        stored.test_receipt = None;
         self.write(&stored, Some(&old))?;
+        self.cleanup_retired(id, "Integration activated")?;
         Ok(self.public(&stored))
     }
 
@@ -605,9 +1108,10 @@ impl Runtime {
             .active_stamp
             .as_ref()
             .ok_or("Activate a tested integration first")?;
-        let current = self.stamp(stored, active.revision)?;
+        let current = self.stamp(&Self::active_view(stored)?, active.revision)?;
         if current.generation != active.generation
             || current.credential_version != active.credential_version
+            || current.secret_id != active.secret_id
         {
             return Err("Credentials or configuration changed; test and activate again".into());
         }
@@ -681,7 +1185,9 @@ impl Runtime {
                         if let Some(id) = operation["id"].as_str() {
                             if let Ok(url) = route(&active, id) {
                                 origins.insert(url.origin().ascii_serialization());
-                                if let Ok(plan) = auth::plan(&active, operation, &record.values) {
+                                if let Ok(plan) =
+                                    auth::plan(&active, operation, &record.active_values)
+                                {
                                     if matches!(plan.kind, auth::Kind::OAuth { .. }) {
                                         if let Some(token) = plan.oauth["token_url"]
                                             .as_str()
@@ -729,6 +1235,7 @@ impl Runtime {
     pub fn descriptor(&self, binding: &ReadBinding) -> Result<Value, String> {
         let (stored, _) = self.load(&binding.id)?;
         self.check_binding(&stored, binding)?;
+        let stored = Self::active_view(&stored)?;
         let definition = stored
             .record
             .active
@@ -748,13 +1255,15 @@ impl Runtime {
                 "can_change": !(reviewed && operation["read_only"] == true) && route(definition, id).is_ok() && auth::plan(definition,operation,&stored.record.values).is_ok(),
                 "parameters": operation["parameters"].as_array().into_iter().flatten()
                     .filter(|parameter| !auth::is_auth_parameter(definition,operation,parameter)).cloned().collect::<Vec<_>>(),
-                "request_body": operation["request_body"]})
+                "request_body": serialization::request_body(operation).unwrap_or_else(|_|operation["request_body"].clone()),
+                "unsupported_reason": route(definition,id).err()})
             })
             .collect::<Vec<_>>();
         Ok(
             json!({"id": stored.record.id, "revision": binding.stamp.revision,
             "name": definition["name"], "instructions": definition["instructions"].as_str().unwrap_or("Use the reviewed catalog."),
-            "operations": operations}),
+            "operations": operations, "files": self.list_files(&binding.id)?,
+            "serialization": "Path: simple/label/matrix; query: form, spaceDelimited/pipeDelimited arrays, flat deepObject; headers: simple. Swagger scalar/array csv/ssv/tsv/pipes/multi where documented. JSON, form-urlencoded and multipart scalar/array fields; binary multipart fields require native file_handle only and exact user approval, even GET. Native settings cannot be overridden. Select a documented content_type when multiple exist. Text/XML are inert data; binary results expose native metadata, never paths or bytes. Unsupported schemas/styles remain inventoried and cannot execute."}),
         )
     }
 
@@ -766,6 +1275,7 @@ impl Runtime {
     ) -> Result<Value, String> {
         let (stored, _) = self.load(&binding.id)?;
         self.check_binding(&stored, binding)?;
+        let stored = Self::active_view(&stored)?;
         let definition = stored
             .record
             .active
@@ -774,7 +1284,16 @@ impl Runtime {
         if !reviewed_read(&stored, definition, operation) {
             return Err("Operation requires a fresh native user approval".into());
         }
-        let request = prepare_request(definition, operation, arguments, &stored.record.values)?;
+        let request = prepare_request(
+            definition,
+            operation,
+            arguments,
+            &stored.record.values,
+            Some((self, binding)),
+        )?;
+        if !request.files.is_empty() {
+            return Err("File uploads require a fresh exact native user approval".into());
+        }
         tokio::select! {
             biased;
             _ = wait_cancelled(&binding.cancelled) => Err("Custom integration read cancelled".into()),
@@ -799,39 +1318,47 @@ impl Runtime {
         }
         self.descriptor(binding)?;
         let (stored, _) = self.load(&binding.id)?;
+        let stored = Self::active_view(&stored)?;
         let definition = stored
             .record
             .active
             .as_ref()
             .ok_or("Integration is not active")?;
-        let mut request =
-            prepare_request(definition, operation_id, arguments, &stored.record.values)?;
+        let mut request = prepare_request(
+            definition,
+            operation_id,
+            arguments,
+            &stored.record.values,
+            Some((self, binding)),
+        )?;
         let deadline = Instant::now() + ttl;
-        let mut public_body = match &request.body {
-            Some(bytes) => serde_json::from_slice(bytes).map_err(|_| "Invalid canonical body")?,
-            None => Value::Null,
-        };
+        let mut public_body = std::mem::take(&mut request.public_body);
+        let mut serialized_body = std::mem::take(&mut request.serialized_body);
         // Decryption is confined to preview sanitization; no credentials or
         // OAuth tokens survive the approval wait or enter the public snapshot.
         let mut public_url = json!(request.url.to_string());
-        let mut public_query = json!(request
-            .url
-            .query_pairs()
-            .into_owned()
-            .collect::<std::collections::BTreeMap<_, _>>());
+        let mut public_query = json!({});
+        for (name, value) in request.url.query_pairs() {
+            match public_query.get_mut(name.as_ref()) {
+                Some(Value::Array(items)) => items.push(json!(value)),
+                Some(previous) => *previous = json!([previous.clone(), value]),
+                None => public_query[name.as_ref()] = json!(value),
+            }
+        }
         let mut public_headers = json!({});
         for (name, value) in &request.headers {
             public_headers[name.as_str()] =
                 json!(value.to_str().map_err(|_| "Invalid fixed header preview")?);
         }
-        if request.body.is_some() {
-            public_headers["Content-Type"] = json!("application/json");
+        if let Some(content_type) = &request.content_type {
+            public_headers["Content-Type"] = json!(content_type);
         }
         {
             let secrets = self.read_credentials(&stored)?;
             let names = auth::protected_names(&request.auth);
             for value in [
                 &mut public_body,
+                &mut serialized_body,
                 &mut public_url,
                 &mut public_query,
                 &mut public_headers,
@@ -856,6 +1383,13 @@ impl Runtime {
             headers: public_headers,
             body: public_body,
             has_body: request.body.is_some(),
+            content_type: request.content_type.clone(),
+            serialized_body,
+            body_sha256: request.body.as_ref().map(|bytes| {
+                use sha2::{Digest, Sha256};
+                format!("{:x}", Sha256::digest(bytes.as_slice()))
+            }),
+            files: request.files.clone(),
             summary: operation(definition, operation_id)?["summary"]
                 .as_str()
                 .unwrap_or(operation_id)
@@ -911,7 +1445,7 @@ impl Runtime {
         request.expires = Some(deadline);
         tokio::select! {
             biased;
-            _ = wait_cancelled(&binding.cancelled) => Err("Change cancelled; a dispatched request cannot be recalled".into()),
+            _ = wait_cancelled(&binding.cancelled) => Err("Change cancelled; outcome may be uncertain if dispatch began. No automatic retry was made; inspect remote state before a new proposal.".into()),
             result = self.fetch(&stored, request, &binding.stamp, Some(binding)) => result,
         }
     }
@@ -927,6 +1461,10 @@ impl Runtime {
             method,
             mut url,
             body,
+            content_type,
+            public_body: _,
+            serialized_body: _,
+            files,
             mut headers,
             auth,
             approved_change,
@@ -949,14 +1487,12 @@ impl Runtime {
             None
         };
         let client = auth::client(&url, &stored.record.values).await?;
-        // Token I/O and DNS never extend authority: revalidate immediately
-        // before the only API dispatch, including expiry and approval deadline.
+        // Token I/O and DNS never extend authority. File re-reads below must
+        // finish before the final admission immediately adjacent to dispatch.
         self.admit(stored, expected, binding, expires)?;
-        if token.as_ref().is_some_and(|t| Instant::now() >= t.expires) {
-            return Err(
-                "OAuth token expired before API dispatch; acquire again through a new request"
-                    .into(),
-            );
+        self.verify_files(binding, &files)?;
+        if !files.is_empty() && !approved_change {
+            return Err("File uploads require exact native approval".into());
         }
         auth::attach(
             &auth,
@@ -968,7 +1504,10 @@ impl Runtime {
         let mut builder = client.request(method, url).headers(headers);
         if let Some(body) = body {
             builder = builder
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    content_type.ok_or("Missing canonical request media type")?,
+                )
                 .body(body.to_vec());
         }
         let dispatched_error = |message: &str| -> String {
@@ -978,6 +1517,13 @@ impl Runtime {
                 message.to_owned()
             }
         };
+        self.admit(stored, expected, binding, expires)?;
+        if token.as_ref().is_some_and(|t| Instant::now() >= t.expires) {
+            return Err(
+                "OAuth token expired before API dispatch; acquire again through a new request"
+                    .into(),
+            );
+        }
         let mut response = builder.send().await.map_err(|_| {
             dispatched_error(
                 "API connection failed; check the destination and trusted TLS certificate",
@@ -996,6 +1542,13 @@ impl Runtime {
         {
             return Err(dispatched_error("API response exceeds 1 MiB"));
         }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .map(|v| v.to_str().map(str::to_owned))
+            .transpose()
+            .map_err(|_| dispatched_error("API returned an invalid response Content-Type"))?
+            .unwrap_or_default();
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response
             .chunk()
@@ -1007,17 +1560,76 @@ impl Runtime {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let mut result: Value = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| dispatched_error("This initial slice requires a JSON API response"))?
-        };
+        self.admit(stored, expected, binding, None).map_err(|_| {
+            dispatched_error("Native run authority changed while receiving the response")
+        })?;
+        let mut parts = content_type.split(';');
+        let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        if mime.len() > 128
+            || (!mime.is_empty()
+                && (!mime.contains('/')
+                    || !mime
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/!#$&^_.+-".contains(&b))))
+        {
+            return Err(dispatched_error(
+                "API returned an unsupported response Content-Type",
+            ));
+        }
+        let json = mime.is_empty() || mime == "application/json" || mime.ends_with("+json");
+        let xml = mime == "application/xml" || mime == "text/xml" || mime.ends_with("+xml");
+        let text = xml || mime.starts_with("text/");
         let extra = token
             .as_ref()
             .map(|t| vec![t.value.as_str()])
             .unwrap_or_default();
-        credentials.redact(&mut result, &extra, &auth::protected_names(&auth));
+        let protected = auth::protected_names(&auth);
+        let sanitize = |value: &mut Value| credentials.redact(value, &extra, &protected);
+        let mut public_mime = json!(mime);
+        sanitize(&mut public_mime);
+        let result: Value = if bytes.is_empty() {
+            Value::Null
+        } else if json {
+            let mut data = serde_json::from_slice(&bytes).map_err(|_| {
+                dispatched_error("API response is not valid JSON for its declared content type")
+            })?;
+            sanitize(&mut data);
+            data
+        } else if text {
+            for parameter in parts {
+                if let Some((name, charset)) = parameter.trim().split_once('=') {
+                    if name.eq_ignore_ascii_case("charset")
+                        && !["utf-8", "utf8", "us-ascii"].contains(
+                            &charset
+                                .trim_matches('"')
+                                .trim()
+                                .to_ascii_lowercase()
+                                .as_str(),
+                        )
+                    {
+                        return Err(dispatched_error(
+                            "Text/XML response charset is unsupported; UTF-8 is required",
+                        ));
+                    }
+                }
+            }
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| dispatched_error("Text/XML response is not valid UTF-8"))?;
+            let mut text = json!(text);
+            sanitize(&mut text);
+            json!({"type":if xml{"xml"}else{"text"},"content_type":public_mime,"text":text})
+        } else {
+            self.keep_response(
+                binding.ok_or_else(|| {
+                    dispatched_error(
+                        "Binary connection tests require a JSON or text safe test operation",
+                    )
+                })?,
+                bytes,
+                public_mime.as_str().unwrap_or("[REDACTED]").to_owned(),
+            )
+            .map_err(|error| dispatched_error(&error))?
+        };
         Ok(result)
     }
 
@@ -1181,6 +1793,7 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
     {
         return Err("Unsupported HTTP method".into());
     }
+    serialization::parameters(definition, operation)?;
     if !operation["parameters"].is_null() {
         builder::operation_fields(definition, operation)?;
     }
@@ -1211,30 +1824,7 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
         return Err("Operation overrides require a resolved structured contract".into());
     }
     auth::supported(definition, operation)?;
-    let body = &operation["request_body"];
-    if !body.is_null() {
-        let content = body["content"]
-            .as_object()
-            .filter(|content| content.len() == 1)
-            .ok_or("Only one application/json request media type is supported in this slice")?;
-        if !content
-            .get("application/json")
-            .is_some_and(Value::is_object)
-            || importer::has_body_reference(body)
-            || body["content"]["application/json"]
-                .get("encoding")
-                .is_some()
-        {
-            return Err("Only inline application/json request bodies without custom encoding are supported in this slice".into());
-        }
-        supported_json_schema(&body["content"]["application/json"]["schema"], 0)?;
-    }
-    if operation["media_types"]["response"]
-        .as_array()
-        .is_some_and(|media| media.iter().any(|kind| kind != "application/json"))
-    {
-        return Err("Only JSON response media types are supported in this slice".into());
-    }
+    serialization::validate_body_contract(operation)?;
     let target = operation_target(definition, operation)?;
     if definition["operations"].as_array().is_some_and(|ops| {
         ops.iter().any(|other| {
@@ -1247,7 +1837,8 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
                     !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b))
                         || target.path().ends_with(path)
                 })
-                && operation_target(definition, other).is_ok_and(|url| url == target)
+                && operation_target(definition, other).is_ok_and(|url|
+                    serialization::target_identity(&url) == serialization::target_identity(&target))
         })
     }) {
         return Err("Conflicting documented contracts for the same canonical outbound request; resolve before execution".into());
@@ -1274,13 +1865,14 @@ fn operation_target(definition: &Value, operation: &Value) -> Result<url::Url, S
             .ok_or("Select one explicit API server")?;
         servers[0].as_str().ok_or("Missing server")?
     };
-    let path = operation["path"].as_str().ok_or("Invalid operation path")?;
-    if !path.starts_with('/')
+    let path = serialization::template_path(operation)?;
+    if operation["path"].as_str().is_some_and(|p| p.contains('%'))
+        || !path.starts_with('/')
         || path.starts_with("//")
         || path.contains("//")
         || path
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || "%?#{}\\".contains(c))
+            .any(|c| c.is_control() || c.is_whitespace() || "?#{}\\".contains(c))
         || path.split('/').any(|p| p == "." || p == "..")
     {
         return Err("Only unambiguous static API paths are supported in this slice".into());
@@ -1372,7 +1964,9 @@ fn operation<'a>(definition: &'a Value, id: &str) -> Result<&'a Value, String> {
 
 fn reviewed_read(stored: &Stored, definition: &Value, id: &str) -> bool {
     operation(definition, id).is_ok_and(|op| {
-        op["read_only"] == true && ["GET", "POST"].contains(&op["method"].as_str().unwrap_or(""))
+        op["read_only"] == true
+            && !serialization::file_operation(op)
+            && ["GET", "POST"].contains(&op["method"].as_str().unwrap_or(""))
     }) && stored.record.values["reviewed_reads"]
         .as_array()
         .is_some_and(|ids| ids.iter().any(|v| v == id))
@@ -1432,60 +2026,43 @@ fn prepare_request(
     id: &str,
     arguments: Value,
     values: &Value,
+    native: Option<(&Runtime, &ReadBinding)>,
 ) -> Result<NativeRequest, String> {
     let mut url = route(definition, id)?;
     let op = operation(definition, id)?;
     let args = arguments
         .as_object()
         .ok_or("Operation arguments must be a JSON object")?;
+    if serde_json::to_vec(args)
+        .map_err(|_| "Invalid operation arguments")?
+        .len()
+        > serialization::MAX_REQUEST
+    {
+        return Err("Operation arguments exceed 256 KiB".into());
+    }
     if args
         .keys()
-        .any(|key| !["body", "path", "query", "headers"].contains(&key.as_str()))
+        .any(|key| !["body", "path", "query", "headers", "content_type"].contains(&key.as_str()))
     {
         return Err(
             "Unknown argument field; approval, URL and method cannot be supplied by the model"
                 .into(),
         );
     }
-    for name in ["path", "query", "headers"] {
-        if args
-            .get(name)
-            .is_some_and(|value| value.as_object().is_none_or(|map| !map.is_empty()))
-        {
-            return Err(
-                "Parameterized paths, query and headers require the later serialization slice"
-                    .into(),
-            );
-        }
-    }
-    let body = match args.get("body") {
-        Some(value) => {
-            let media = &op["request_body"]["content"]["application/json"];
-            if !media.is_object() {
-                return Err("Operation does not declare an inline JSON request body".into());
-            }
-            validate_json_input(value, &media["schema"], 0)?;
-            let bytes = serde_json::to_vec(value).map_err(|_| "Invalid JSON body")?;
-            if bytes.len() > 256 * 1024 {
-                return Err("Request exceeds 256 KiB; submit a smaller proposal".into());
-            }
-            Some(Zeroizing::new(bytes))
-        }
-        None if op["request_body"]["required"] == true => {
-            return Err("Operation requires a JSON body".into())
-        }
-        None => None,
-    };
+    let (serialized_url, headers) = serialization::inputs(definition, op, args, values, url)?;
+    url = serialized_url;
+    serialization::check_resolved_route(definition, op, &url)?;
+    let body = serialization::body(op, args, native)?;
     let method = reqwest::Method::from_bytes(op["method"].as_str().unwrap_or("").as_bytes())
         .map_err(|_| "Invalid method")?;
-    let (headers, query) = builder::fixed_inputs(definition, op, values)?;
-    if !query.is_empty() {
-        url.query_pairs_mut().extend_pairs(query);
-    }
     Ok(NativeRequest {
         method,
         url,
-        body,
+        body: body.bytes,
+        content_type: body.content_type,
+        public_body: body.public,
+        serialized_body: body.serialized,
+        files: body.files,
         headers,
         auth: auth::plan(definition, op, values)?,
         approved_change: false,
@@ -1568,3 +2145,7 @@ mod issue_28_swagger_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_28_review_tests.rs"]
 mod issue_28_review_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_issue_31_tests.rs"]
+mod issue_31_tests;

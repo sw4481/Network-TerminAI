@@ -58,7 +58,7 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     expect(configured.credentials).toEqual({ schemes: { [scheme.id]: { [scheme.field]: 'RAW-AUTH-SECRET' } } });
     expect(configured.values.auth).toEqual({ selections: { health: 0 }, oauth: {} });
     expect(JSON.stringify(configured.values)).not.toContain('RAW-AUTH-SECRET');
-    expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
   });
   it('requires an explicit supported native OR choice, keeps AND diagnostics visible and supports deliberate public None without a vault', async () => {
     const header = { id: 'HeaderKey', type: 'api_key' as const, supported: true, configured: false, reason: null, fields: [{ name: 'api_key', label: 'API key' }], name: 'X-Api-Key', location: 'header' as const };
@@ -186,7 +186,7 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     expect(configured.values.tls).toEqual([{ origin: 'https://api.example.test', ca_pem: pem }]);
     expect(configured.values.tls.some((entry: { origin: string }) => entry.origin === 'https://login.example.test')).toBe(false);
     expect(screen.getByText('https://api.example.test — trusted server certificates configured.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
   });
   it('keeps pending certificate material out of the AI request and source definition', async () => {
     const pem = '-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n';

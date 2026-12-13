@@ -179,7 +179,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     const draft = { ...definition, operations: [...definition.operations, {
       id: 'unsupportedAdmin', method: 'DELETE', path: '/administration', read_only: false, unsupported_reason: 'Unsupported operation contract',
     }], coverage: { complete, source_count: 1, known_operations: 2, unsupported_operations: 1 } };
-    const inactive = { ...record, draft, active: null, enabled: false, values: { reviewed_reads: ['list'] } };
+    const inactive = { ...record, draft, active: null, enabled: false, test_receipt: 'tested-catalog-revision-1', values: { reviewed_reads: ['list'] } };
     invoke.mockImplementation(command => command === 'custom_integrations_list' ? Promise.resolve([inactive]) : baseInvoke(command));
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Catalog API — inactive' });

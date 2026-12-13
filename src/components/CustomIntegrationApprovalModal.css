@@ -1,9 +1,23 @@
+.custom-integration-approval {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.custom-integration-approval .iac-approval-header,
+.custom-integration-approval .iac-approval-actions {
+  flex: 0 0 auto;
+}
+
 .custom-integration-approval .iac-approval-context {
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 
 .custom-integration-approval-preview {
+  flex: 0 0 auto;
   max-height: 36vh;
   overflow: auto;
   white-space: pre-wrap;
@@ -16,7 +30,63 @@
   font: 12px/1.5 var(--font-mono, monospace);
 }
 
-.custom-integration-approval :focus-visible {
+.custom-integration-approval :focus-visible,
+.custom-integration-files :focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 2px;
+}
+
+.custom-integration-files,
+.custom-integration-files-help {
+  margin: 0 12px 8px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.custom-integration-files {
+  max-height: 28vh;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.custom-integration-files small,
+.custom-integration-files li span,
+.custom-integration-files li code {
+  display: block;
+  margin-top: 4px;
+}
+
+.custom-integration-files ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+}
+
+.custom-integration-files li + li {
+  margin-top: 12px;
+}
+
+.custom-integration-files button {
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--surface-chrome);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.custom-integration-files button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.custom-integration-files button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

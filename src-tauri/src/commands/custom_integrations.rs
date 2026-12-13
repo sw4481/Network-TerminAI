@@ -4,7 +4,8 @@ use super::{
     chat_cancellation, AppState, ApprovalDecision,
 };
 use crate::custom_integrations::{
-    import_openapi_documents, ApprovalPreview, ReadBinding, Record, Runtime, CHANGE_APPROVAL_PREFIX,
+    import_openapi_documents, ApprovalPreview, FileHandle, ReadBinding, Record, Runtime,
+    CHANGE_APPROVAL_PREFIX,
 };
 use parking_lot::Mutex;
 use rusqlite::OptionalExtension;
@@ -17,10 +18,85 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 pub(crate) fn runtime(state: &AppState) -> Result<Runtime, String> {
     Runtime::new(state.db.clone(), state.vault.clone())
+        .map(|runtime| runtime.with_files(state.custom_integration_files.clone()))
+}
+
+fn file_caller(window: &WebviewWindow) -> Result<(), String> {
+    // The main window has the native first-party navigation lock. Remote browser
+    // windows and auxiliary webviews cannot stage files or retrieve response bytes.
+    if window.label() != "main" {
+        return Err("Integration files are available only in the main application window".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn custom_integrations_select_file(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    integration_id: String,
+) -> Result<Option<FileHandle>, String> {
+    file_caller(&window)?;
+    let runtime = runtime(&state)?;
+    runtime.list_files(&integration_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        file_caller(&window)?;
+        let selected = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Attach integration file (up to 256 KiB)")
+            .blocking_pick_file();
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        file_caller(&window)?;
+        let path = selected
+            .into_path()
+            .map_err(|_| "Select a local regular file".to_string())?;
+        runtime
+            .stage_selected_file(&integration_id, &path)
+            .map(Some)
+    })
+    .await
+    .map_err(|_| "Native file selection did not complete; select the file again".to_string())?
+}
+
+#[tauri::command]
+pub fn custom_integrations_list_files(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    integration_id: String,
+) -> Result<Vec<FileHandle>, String> {
+    file_caller(&window)?;
+    runtime(&state)?.list_files(&integration_id)
+}
+
+#[tauri::command]
+pub fn custom_integrations_remove_file(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    integration_id: String,
+    handle_id: String,
+) -> Result<(), String> {
+    file_caller(&window)?;
+    runtime(&state)?.remove_file(&integration_id, &handle_id)
+}
+
+#[tauri::command]
+pub fn custom_integrations_response_content(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    integration_id: String,
+    handle_id: String,
+) -> Result<Value, String> {
+    file_caller(&window)?;
+    runtime(&state)?.response_content(&integration_id, &handle_id)
 }
 
 pub(crate) fn requires_native(state: &AppState, agent_id: &str) -> Result<bool, String> {
@@ -126,9 +202,14 @@ pub fn custom_integrations_configure(
 #[tauri::command]
 pub fn custom_integrations_clear_credentials(
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
     id: String,
 ) -> Result<Record, String> {
-    runtime(&state)?.clear_credentials(&id)
+    let result = runtime(&state)?.clear_credentials(&id);
+    if app.emit("custom-integrations-changed", ()).is_err() {
+        tracing::warn!("Could not notify agent views; refresh the picker");
+    }
+    result
 }
 
 #[tauri::command]
@@ -136,10 +217,7 @@ pub async fn custom_integrations_test(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Value, String> {
-    runtime(&state)?.test_connection(&id).await?;
-    Ok(
-        json!({"ok":true,"message":"Connection succeeded for the reviewed test operation. This does not verify every API in the inventory."}),
-    )
+    runtime(&state)?.test_candidate(&id).await
 }
 
 #[tauri::command]
@@ -147,12 +225,14 @@ pub fn custom_integrations_activate(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
     id: String,
+    expected_revision: u64,
+    test_receipt: String,
 ) -> Result<Record, String> {
-    let record = runtime(&state)?.activate(&id)?;
+    let result = runtime(&state)?.activate_checked(&id, expected_revision, &test_receipt);
     if app.emit("custom-integrations-changed", ()).is_err() {
         tracing::warn!("Could not notify agent views; refresh the picker");
     }
-    Ok(record)
+    result
 }
 
 #[tauri::command]

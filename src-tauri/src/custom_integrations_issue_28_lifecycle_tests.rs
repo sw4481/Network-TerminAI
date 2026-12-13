@@ -85,7 +85,8 @@ async fn blank_fields_preserve_replace_lock_recovery_and_clear_revoke_every_pend
         json!({"username":"","password":"new-secret"}),
     )
     .unwrap();
-    assert!(rt.read(&old, "health", json!({})).await.is_err());
+    // #31: a candidate credential edit does not rotate the installed credential.
+    rt.read(&old, "health", json!({})).await.unwrap();
     rt.test_connection(&id).await.unwrap();
     rt.activate(&id).unwrap();
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -489,7 +490,9 @@ async fn explicit_public_ca_snapshot_enables_only_its_reviewed_origin_and_invali
     let mut clear = config.clone();
     clear["tls"] = json!([{"origin":origin,"clear":true}]);
     rt.configure(&id, clear, json!({})).unwrap();
-    assert!(rt.descriptor(&binding).is_err());
+    // #31: clearing candidate CA trust cannot strip installed CA trust.
+    assert!(rt.descriptor(&binding).is_ok());
+    rt.read(&binding, "health", json!({})).await.unwrap();
     assert!(rt.test_connection(&id).await.is_err());
     for (scope, certificate) in [
         (
