@@ -257,7 +257,7 @@ fn token(quote: &str, value: &str) -> bool {
 fn escape(text: &str) -> String {
     text.replace('~', "~0").replace('/', "~1")
 }
-fn proof<'a>(evidence: &'a [Value], pointer: &str) -> Option<String> {
+fn proof(evidence: &[Value], pointer: &str) -> Option<String> {
     let mut at = pointer;
     loop {
         let found = evidence
@@ -268,9 +268,7 @@ fn proof<'a>(evidence: &'a [Value], pointer: &str) -> Option<String> {
         if !found.is_empty() {
             return Some(found.join("\n"));
         }
-        let Some((parent, _)) = at.rsplit_once('/') else {
-            return None;
-        };
+        let (parent, _) = at.rsplit_once('/')?;
         if parent.is_empty() {
             return None;
         }

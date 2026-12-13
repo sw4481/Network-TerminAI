@@ -360,35 +360,37 @@ async fn architect_root_uses_native_catalog_reads_and_exact_non_replaying_approv
                 && !visible.contains("execute_python_code")
         );
     }
-    let log = received.lock();
-    assert_eq!(
-        log.iter()
-            .filter(|(line, _)| line.starts_with("POST /one/things "))
-            .count(),
-        1
-    );
-    assert_eq!(
-        log.iter()
-            .filter(|(line, _)| line.starts_with("POST /two/things "))
-            .count(),
-        1
-    );
-    assert!(log
-        .iter()
-        .filter(|(line, _)| line.starts_with("POST "))
-        .all(|(_, body)| body == &json!({"name":"issue24 parallel changes approved"})));
-    drop(log);
-    let builtin_log = builtin_requests.lock();
-    assert_eq!(
-        builtin_log.len(),
-        1,
-        "one vetted builtin read shared the actual root turn"
-    );
-    assert!(builtin_log[0].starts_with("GET /api/health HTTP/1.1"));
-    assert!(builtin_log[0]
-        .to_lowercase()
-        .contains("authorization: bearer synthetic-only"));
-    drop(builtin_log);
+    {
+        let log = received.lock();
+        assert_eq!(
+            log.iter()
+                .filter(|(line, _)| line.starts_with("POST /one/things "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|(line, _)| line.starts_with("POST /two/things "))
+                .count(),
+            1
+        );
+        assert!(log
+            .iter()
+            .filter(|(line, _)| line.starts_with("POST "))
+            .all(|(_, body)| body == &json!({"name":"issue24 parallel changes approved"})));
+    }
+    {
+        let builtin_log = builtin_requests.lock();
+        assert_eq!(
+            builtin_log.len(),
+            1,
+            "one vetted builtin read shared the actual root turn"
+        );
+        assert!(builtin_log[0].starts_with("GET /api/health HTTP/1.1"));
+        assert!(builtin_log[0]
+            .to_lowercase()
+            .contains("authorization: bearer synthetic-only"));
+    }
     let stop_tab = uuid::Uuid::new_v4().to_string();
     let stop_events = tauri::ipc::Channel::new(|_| Ok(()));
     let stopped = crate::commands::custom_integrations::run(

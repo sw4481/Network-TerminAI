@@ -149,10 +149,7 @@ fn declared_kind(definition: &Value, op: &Value, raw: &Value) -> Result<Kind, St
                     return Err("API-key name cannot control transport or cookies".into());
                 }
             }
-            Ok(Kind::Key {
-                name: name.into(),
-                location: location.into(),
-            })
+            Ok(Kind::Key { name, location })
         }
         (Some("oauth2"), _) => {
             let flow = if raw["flows"]["clientCredentials"].is_object() {

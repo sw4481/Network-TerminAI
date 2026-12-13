@@ -963,8 +963,8 @@ fn begin(
             .unwrap_or_else(placeholder)
     } else if let Some(grounded) = grounded {
         grounded.definition
-    } else if previous.is_some() && (proven || docs.is_empty()) {
-        previous.as_ref().unwrap().0.record.draft.clone()
+    } else if let Some((stored, _)) = previous.as_ref().filter(|_| proven || docs.is_empty()) {
+        stored.record.draft.clone()
     } else if docs.is_empty() {
         placeholder()
     } else {

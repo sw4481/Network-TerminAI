@@ -545,7 +545,7 @@ fn decode_pointer(fragment: &str) -> Result<String, String> {
     if pointer
         .as_bytes()
         .windows(2)
-        .any(|p| p[0] == b'~' && ![b'0', b'1'].contains(&p[1]))
+        .any(|p| p[0] == b'~' && !b"01".contains(&p[1]))
         || pointer.ends_with('~')
     {
         return Err("Invalid JSON Pointer escape in reference".into());

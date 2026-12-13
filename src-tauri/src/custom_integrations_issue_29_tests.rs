@@ -1553,20 +1553,21 @@ async fn public_https_source_uses_verified_tls_and_anonymous_transport_then_save
     );
     let record = runtime().save(None, imported.definition).unwrap();
     assert!(record.active.is_none() && !record.enabled && !record.tested && !record.configured);
-    let receipts = fixture.receipts.lock();
-    assert_eq!(
-        receipts.len(),
-        1,
-        "documentation import never contacts a product route"
-    );
-    assert_eq!(receipts[0]["path"], "/spec.json");
-    assert_eq!(receipts[0]["authorization"], false);
-    assert_eq!(receipts[0]["cookie"], false);
-    assert!(receipts[0]["host"]
-        .as_str()
-        .unwrap()
-        .starts_with("docs.public.example.org:"));
-    drop(receipts);
+    {
+        let receipts = fixture.receipts.lock();
+        assert_eq!(
+            receipts.len(),
+            1,
+            "documentation import never contacts a product route"
+        );
+        assert_eq!(receipts[0]["path"], "/spec.json");
+        assert_eq!(receipts[0]["authorization"], false);
+        assert_eq!(receipts[0]["cookie"], false);
+        assert!(receipts[0]["host"]
+            .as_str()
+            .unwrap()
+            .starts_with("docs.public.example.org:"));
+    }
     // Explicit test-only Internet smoke input; policy/transport remain production defaults.
     if let Ok(uri) = std::env::var("PUBLIC_DOC_NATIVE_LIVE_URL") {
         let live = PublicSources::new()

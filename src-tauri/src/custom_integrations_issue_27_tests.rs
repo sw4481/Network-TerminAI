@@ -1233,7 +1233,7 @@ async fn generated_typed_settings_require_explicit_configuration_and_reach_only_
     let (state, _directory) = fixture();
     let rt = Runtime::new(state.db.clone(), state.vault.clone()).unwrap();
     let doc = document(&origin);
-    let mut draft = import_openapi_documents(&[doc.clone()]).unwrap();
+    let mut draft = import_openapi_documents(std::slice::from_ref(&doc)).unwrap();
     draft["name"] = json!("Current draft label");
     let id = rt.save(None, draft).unwrap().id;
     let built = builder::build(
@@ -1420,7 +1420,7 @@ async fn provider_failures_keep_draft_metadata_and_history_recoverable_and_quest
         json!([])
     );
     let doc = document("https://native-authority-only.invalid");
-    let mut original = import_openapi_documents(&[doc.clone()]).unwrap();
+    let mut original = import_openapi_documents(std::slice::from_ref(&doc)).unwrap();
     original["name"] = json!("Current draft label");
     let id = rt.save(None, original).unwrap().id;
     let first = builder::build(
@@ -1498,7 +1498,10 @@ async fn cancellation_before_start_is_remembered_and_cannot_spawn_or_replace_a_s
     let rt = Runtime::new(state.db.clone(), state.vault.clone()).unwrap();
     let doc = document("https://native-authority-only.invalid");
     let original = rt
-        .save(None, import_openapi_documents(&[doc.clone()]).unwrap())
+        .save(
+            None,
+            import_openapi_documents(std::slice::from_ref(&doc)).unwrap(),
+        )
         .unwrap();
     let job = uuid::Uuid::new_v4().to_string();
     assert!(builder::status(&state, "not-a-job-id", true).is_err());
@@ -1719,7 +1722,10 @@ async fn dropping_a_builder_request_seals_its_private_owner_and_reopens_interrup
     let rt = Runtime::new(state.db.clone(), state.vault.clone()).unwrap();
     let doc = document("https://native-authority-only.invalid");
     let id = rt
-        .save(None, import_openapi_documents(&[doc.clone()]).unwrap())
+        .save(
+            None,
+            import_openapi_documents(std::slice::from_ref(&doc)).unwrap(),
+        )
         .unwrap()
         .id;
     let job = uuid::Uuid::new_v4().to_string();
@@ -1889,7 +1895,7 @@ async fn configured_model_turn_preserves_full_native_catalog_and_persists_conver
     let (state, _directory) = fixture();
     let rt = Runtime::new(state.db.clone(), state.vault.clone()).unwrap();
     let doc = document("https://native-authority-only.invalid");
-    let mut original = import_openapi_documents(&[doc.clone()]).unwrap();
+    let mut original = import_openapi_documents(std::slice::from_ref(&doc)).unwrap();
     original["name"] = json!("Current draft label");
     let id = rt.save(None, original.clone()).unwrap().id;
     let job = uuid::Uuid::new_v4().to_string();
