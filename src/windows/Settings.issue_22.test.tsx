@@ -12,6 +12,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 import { Settings } from './Settings';
 import { AgentPanel } from '../components/AgentPanel';
+import { integrationStep, integrationDetails } from '../components/settings/customIntegrationTestNavigation';
 
 const draft: CustomIntegrationDefinition = {
   name: 'Lab API', description: 'Synthetic complete inventory', instructions: 'Use reviewed reads.',
@@ -71,35 +72,52 @@ it('saves only the reviewed safe subset and its selected connection test through
   const user = userEvent.setup();
   render(<Settings isOpen onClose={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Custom Integrations' }));
+  await integrationStep('Describe');
   fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: '{"openapi":"3.0.3"}' } });
   await user.click(screen.getByRole('button', { name: 'Generate draft' }));
   await screen.findByRole('heading', { name: 'Lab API' });
-  const reset = screen.getByLabelText('I reviewed GET /admin/reset as non-mutating');
-  const devices = screen.getByLabelText('I reviewed GET /devices as non-mutating');
+  await integrationStep('Review');
+  await integrationDetails('Operation details and source evidence');
+  const operations = within(screen.getByRole('list', { name: 'Documented operations' }));
+  const reset = operations.getByRole('checkbox', { name: 'I reviewed GET /admin/reset as non-mutating' });
+  const devices = operations.getByRole('checkbox', { name: 'I reviewed GET /devices as non-mutating' });
   expect(reset).not.toBeChecked();
   expect(devices).not.toBeChecked();
+  await integrationStep('Test');
   const testOperation = screen.getByRole('combobox', { name: 'Connection test operation' });
-  expect(testOperation).toHaveValue('');
-  expect(within(testOperation).getAllByRole('option')).toHaveLength(1);
-  await user.click(devices);
+  expect(testOperation).toHaveValue('reset');
   expect(within(testOperation).getAllByRole('option').map(option => option.textContent)).toEqual([
-    'Select a reviewed read', 'GET /devices',
+    'Choose an operation to review', 'GET /admin/reset', 'GET /devices',
+  ]);
+  expect(screen.getByRole('checkbox', { name: 'I reviewed GET /admin/reset as non-mutating' })).not.toBeChecked();
+  expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+  await integrationStep('Review');
+  await user.click(devices);
+  await integrationStep('Test');
+  expect(within(testOperation).getAllByRole('option').map(option => option.textContent)).toEqual([
+    'Choose an operation to review', 'GET /admin/reset', 'GET /devices',
   ]);
   await user.selectOptions(testOperation, 'list');
+  await integrationStep('Review');
   await user.click(devices);
+  await integrationStep('Test');
   expect(testOperation).toHaveValue('');
+  await integrationStep('Review');
   await user.click(screen.getByRole('button', { name: 'Save draft' }));
   await screen.findByRole('status');
   expect(record!.draft.test_operation).toBeNull();
   expect(record!.enabled).toBe(false);
   expect(ipc.mock.calls.filter(([command]) => command === 'custom_integrations_configure')).toHaveLength(0);
   await user.click(devices);
+  await integrationStep('Test');
   expect(testOperation).toHaveValue('');
   await user.selectOptions(testOperation, 'list');
+  await integrationStep('Connect');
   await user.selectOptions(screen.getByLabelText('Vault envelope'), 'lab-vault');
   await user.type(screen.getByLabelText('Username'), 'synthetic-user');
   await user.type(screen.getByLabelText('Password'), 'synthetic-password');
-  await user.click(screen.getByRole('button', { name: 'Save draft' }));
+  await user.click(screen.getByRole('button', { name: 'Save connection' }));
+  await integrationStep('Test');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled());
   expect(record!.draft).toMatchObject({ test_operation: 'list', operations: [
     { id: 'reset', read_only: false }, { id: 'list', read_only: true }, { id: 'delete', read_only: false },
@@ -108,7 +126,9 @@ it('saves only the reviewed safe subset and its selected connection test through
     id: agent.id, values: { vault_envelope_id: 'lab-vault', reviewed_reads: ['list'], auth: { selections: { reset: 0, list: 0, delete: 0 }, oauth: {} } },
     credentials: { schemes: { basic: { username: 'synthetic-user', password: 'synthetic-password' } } },
   });
+  await integrationStep('Review');
   expect(reset).not.toBeChecked();
+  await integrationStep('Connect');
   expect(screen.getByLabelText('Password')).toHaveValue('');
 });
 
@@ -155,23 +175,33 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
   const user = userEvent.setup();
   render(<Settings isOpen onClose={() => {}} />);
   await user.click(screen.getByRole('button', { name: 'Custom Integrations' }));
+  await integrationStep('Describe');
   await user.type(screen.getByLabelText('Request or revision'), 'List the lab devices');
   fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: '{"openapi":"3.0.3"}' } });
   await user.click(screen.getByRole('button', { name: 'Generate draft' }));
   await screen.findByRole('heading', { name: 'Lab API' });
   expect(screen.getByText('DELETE /devices/{id}')).toBeInTheDocument();
+  await integrationStep('Activate');
   expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
+  await integrationStep('Review');
   await user.click(screen.getByRole('button', { name: 'Save draft' }));
+  await integrationStep('Connect');
   await screen.findByRole('group', { name: 'Credentials for basic' });
-  await user.click(screen.getByLabelText('I reviewed GET /devices as non-mutating'));
+  await integrationStep('Review');
+  await integrationDetails('Operation details and source evidence');
+  await user.click(within(screen.getByRole('list', { name: 'Documented operations' })).getByRole('checkbox', { name: 'I reviewed GET /devices as non-mutating' }));
+  await integrationStep('Test');
   await user.selectOptions(screen.getByLabelText('Connection test operation'), 'list');
+  await integrationStep('Connect');
   await user.selectOptions(screen.getByLabelText('Vault envelope'), 'lab-vault');
   await user.type(screen.getByLabelText('Username'), 'synthetic-user');
   await user.type(screen.getByLabelText('Password'), 'synthetic-password');
-  await user.click(screen.getByRole('button', { name: 'Save draft' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled());
+  await user.click(screen.getByRole('button', { name: 'Save connection' }));
   expect(screen.getByLabelText('Password')).toHaveValue('');
+  await integrationStep('Test');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled());
   await user.click(screen.getByRole('button', { name: 'Test connection' }));
+  await integrationStep('Activate');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Activate' })).toBeEnabled());
   await user.click(screen.getByRole('button', { name: 'Activate' }));
   await waitFor(() => expect(useAgentsStore.getState().agents.some(item => item.id === agent.id)).toBe(true));

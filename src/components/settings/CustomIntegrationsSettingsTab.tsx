@@ -61,7 +61,7 @@ function fieldValues(definition: CustomIntegrationDefinition, record?: CustomInt
 function credentialRealm(item: CustomIntegrationRecord | null) {
   return JSON.stringify({
     envelope: item?.values.vault_envelope_id, settings: item?.values.settings, choices: item?.values.auth,
-    servers: item?.draft.servers, legacyAuth: item?.draft.auth,
+    servers: item?.draft.servers, endpoint: item?.draft.endpoint_binding, legacyAuth: item?.draft.auth,
     fields: item?.draft.fields.map(field => ({ ...field, label: undefined })),
     operations: item?.draft.operations.map(operation => ({ id: operation.id, method: operation.method, path: operation.path,
       servers: operation.effective_servers, security: operation.effective_security, schemes: operation.security_schemes })),
@@ -71,10 +71,54 @@ function credentialRealm(item: CustomIntegrationRecord | null) {
   });
 }
 
+function isContractSource(source: Record<string, unknown>) {
+  return source.kind !== 'discovery' && source.kind !== 'discover';
+}
+
+function operationEvidencePreview(operation: CustomIntegrationDefinition['operations'][number], registry: CustomIntegrationDefinition['reference_evidence']) {
+  let missing = false;
+  const evidence = operation.source_evidence?.map(entry => {
+    const row = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    if (typeof row.source === 'string' && typeof row.pointer === 'string' && typeof row.hash === 'string') return entry;
+    const id = row.reference_id;
+    const reference = typeof id === 'string' ? registry?.[id] : undefined;
+    if (row.source_role === 'reference' && typeof id === 'string' && /^[a-f0-9]{64}$/i.test(id) && reference?.source_role === 'reference' &&
+      typeof reference.source === 'string' && typeof reference.pointer === 'string' && /^[a-f0-9]{64}$/i.test(reference.hash) && Object.prototype.hasOwnProperty.call(reference, 'version')) {
+      return { ...reference, reference_id: id };
+    }
+    missing = true;
+    return { reference_id: id ?? null, source_role: 'reference', citation_error: 'Native reference citation is missing or malformed; reopen the draft. This slot is not primary evidence.' };
+  });
+  return { operation: evidence ? { ...operation, source_evidence: evidence } : operation, missing };
+}
+
 type BuilderOwner = {
   jobId: string; recordId: string | null; job: IntegrationBuilderJob; kind?: 'metadata' | 'import';
   cancelRequested?: boolean; polling?: boolean; recordRecovered?: boolean; cancelling?: boolean;
+  previousDiscovery?: IntegrationNamedDocument[];
 };
+
+type ConnectionTestFeedback = {
+  kind: 'connection-test'; attempt: string; phase: 'running' | 'passed' | 'failed';
+  recordId: string; operationId: string | null; operation: string; revision: number;
+  receipt?: string; message: string;
+};
+
+function ConnectionTestOutcome({ result, current, active }: { result: ConnectionTestFeedback; current: boolean; active: boolean }) {
+  const element = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!active) return;
+    element.current?.scrollIntoView?.({ block: 'center' });
+    if (result.phase !== 'running') element.current?.focus({ preventScroll: true });
+  }, [result.attempt, result.phase, active]);
+  return <section ref={element} tabIndex={-1} className={`ci-test-outcome ci-test-outcome-${result.phase}`} aria-label="Connection test result">
+    <h4>{result.phase === 'running' ? 'Testing connection…' : result.phase === 'passed' ? 'Connection test passed' : 'Connection test failed'}</h4>
+    <code>{result.operation}</code>
+    <p role={result.phase === 'failed' ? 'alert' : 'status'}>{result.message}</p>
+    {result.phase === 'passed' && !current && <p role="alert">This result is for an earlier saved configuration or selection. Save and test the current draft before activating.</p>}
+    {result.phase !== 'running' && <small>Saved revision {result.revision}. This command returns a verification result, not the endpoint’s raw response body.</small>}
+  </section>;
+}
 
 export default function CustomIntegrationsSettingsTab() {
   const [definition, setDefinition] = useState<CustomIntegrationDefinition | null>(null);
@@ -86,7 +130,7 @@ export default function CustomIntegrationsSettingsTab() {
   const [message, setMessage] = useState('');
   const [url, setUrl] = useState('');
   const [docs, setDocs] = useState('');
-  const [urlFormat, setUrlFormat] = useState<'structured' | 'prose'>('structured');
+  const [urlFormat, setUrlFormat] = useState<'discover' | 'structured' | 'prose'>('discover');
   const [pasteFormat, setPasteFormat] = useState<'structured' | 'prose'>('structured');
   const latestPaste = useRef({ text: docs, format: pasteFormat });
   useEffect(() => { latestPaste.current = { text: docs, format: pasteFormat }; }, [docs, pasteFormat]);
@@ -94,6 +138,7 @@ export default function CustomIntegrationsSettingsTab() {
   const [sourcesChanged, setSourcesChanged] = useState(false);
   const [pastedAccepted, setPastedAccepted] = useState(false);
   const [collectionDocuments, setCollectionDocuments] = useState<IntegrationNamedDocument[] | null>(null);
+  const [previousDiscovery, setPreviousDiscovery] = useState<IntegrationNamedDocument[]>([]);
   const [operationQuery, setOperationQuery] = useState('');
   const [operationPage, setOperationPage] = useState(0);
   const [history, setHistory] = useState<IntegrationMessage[]>([]);
@@ -105,6 +150,7 @@ export default function CustomIntegrationsSettingsTab() {
   const [authSelections, setAuthSelections] = useState<Record<string, number>>({});
   const [oauth, setOauth] = useState<Record<string, CustomIntegrationOAuth>>({});
   const [authenticationStale, setAuthenticationStale] = useState(false);
+  const [endpoint, setEndpoint] = useState({ scope: '', url: '', httpAcknowledged: false, edited: false });
   const [confirmClear, setConfirmClear] = useState(false);
   const [replacementAcceptedKey, setReplacementAcceptedKey] = useState<string | null>(null);
   const [proseReview, setProseReview] = useState<{ scope: string; checked: boolean; changed: boolean } | null>(null);
@@ -126,8 +172,19 @@ export default function CustomIntegrationsSettingsTab() {
     ? `Native process cleanup is pending${builderJob.phase === 'cancelling' || builderJob.phase === 'finishing' ? ` (${builderJob.phase})` : ''}. Process termination is not confirmed. ${builderJob.cleanup_error || builderJob.error || 'Status will retry; cancellation remains available.'}`
     : builderJob?.phase === 'collecting_sources' ? 'Collecting public specifications and explicitly supplied documentation…'
       : builderJob?.phase || 'Working on the saved builder operation…';
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<string | ConnectionTestFeedback>('');
   const [error, setError] = useState<string | null>(null);
+  const [step, setStep] = useState(1);
+  const wizard = useRef<HTMLDivElement>(null);
+  const steps = ['Describe', 'Review', 'Connect', 'Test', 'Activate'];
+  function navigate(next: number) {
+    setStep(next);
+    const scroller = wizard.current?.closest('.settings-content');
+    if (scroller) scroller.scrollTop = 0;
+  }
+  useEffect(() => {
+    wizard.current?.querySelector<HTMLElement>(`[data-step-title="${step}"]`)?.focus({ preventScroll: true });
+  }, [step]);
   const hasPendingReplacement = record?.has_pending_replacement ?? Boolean(record?.active && record.active_revision !== record.revision);
   const replacementReviewKey = record ? JSON.stringify([record.id, record.revision, record.active_revision, hasPendingReplacement, record.test_receipt, record.replacement_review]) : null;
   const replacementAccepted = Boolean(record?.replacement_review) && replacementAcceptedKey === replacementReviewKey && !dirty;
@@ -145,6 +202,33 @@ export default function CustomIntegrationsSettingsTab() {
   const savedProseAcknowledgement = record?.values.prose_inventory_ack === true && record.values.prose_inventory_revision === record.revision;
   const coverageAllowsActivation = proseDraft ? proseReady && proseAcknowledged && savedProseAcknowledgement && !proseAckChanged : coverage?.complete !== false;
   const authentication = authenticationStale ? undefined : record?.authentication;
+  const endpointOptions = authentication?.endpoint_options ?? [];
+  const endpointOption = endpointOptions.find(option => option.scope === endpoint.scope);
+  const showEndpoint = Boolean(endpointOptions.length || definition?.endpoint_binding_required || definition?.endpoint_binding || record?.active?.endpoint_binding || authentication?.endpoint_binding_required);
+  const endpointUnavailable = Boolean(authentication?.endpoint_binding_error || ((authentication?.endpoint_binding_required || definition?.endpoint_binding_required) && !definition?.endpoint_binding));
+  const endpointNeedsConfirmation = Boolean(showEndpoint && record && !authenticationStale && (endpointUnavailable || endpoint.edited || !authentication?.api_origins.length));
+  let parsedEndpoint: URL | null = null;
+  try { parsedEndpoint = new URL(endpoint.url.trim()); } catch { /* Native validation remains authoritative. */ }
+  const endpointIsHttp = parsedEndpoint?.protocol === 'http:';
+  const endpointValid = Boolean(parsedEndpoint && ['http:', 'https:'].includes(parsedEndpoint.protocol) && !parsedEndpoint.username && !parsedEndpoint.password && !parsedEndpoint.search && !parsedEndpoint.hash);
+  const boundCandidateEndpoint = Boolean(definition?.endpoint_binding && !endpointUnavailable && authentication?.api_origins.length);
+  const authenticationMethods = new Map<string, { label: string; selections: Record<string, number> }>();
+  for (const operation of authentication?.operations ?? []) {
+    for (const alternative of operation.alternatives.filter(choice => choice.supported)) {
+      const key = JSON.stringify([[...alternative.scheme_ids].sort(), Object.entries(alternative.scopes ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([id, scopes]) => [id, [...scopes].sort()])]);
+      const label = alternative.scheme_ids.map(id => {
+        const scheme = authentication?.schemes.find(item => item.id === id);
+        const name = scheme ? { basic: 'Basic', api_key: 'API key', bearer: 'Bearer token', oauth2: 'OAuth 2.0', unsupported: 'Unsupported' }[scheme.type] : id;
+        return scheme?.name ? `${name} (${scheme.name})` : name;
+      }).join(' + ') || 'Public / no credentials';
+      const method = authenticationMethods.get(key) ?? { label, selections: {} };
+      method.selections[operation.id] = alternative.index;
+      authenticationMethods.set(key, method);
+    }
+  }
+  const operationsNeedingAuthentication = authentication?.operations.filter(operation => operation.alternatives.some(choice => choice.supported)) ?? [];
+  const missingAuthentication = operationsNeedingAuthentication.filter(operation => !operation.alternatives.some(choice => choice.supported && choice.index === authSelections[operation.id])).length;
+  const commonAuthentication = [...authenticationMethods].find(([, method]) => Object.keys(method.selections).length === operationsNeedingAuthentication.length && Object.entries(method.selections).every(([id, index]) => authSelections[id] === index))?.[0] ?? '';
   const selectedSchemeIds = new Set(authentication?.operations.flatMap(operation =>
     operation.alternatives.find(alternative => alternative.index === authSelections[operation.id] && alternative.supported)?.scheme_ids ?? []) ?? []);
   const selectedSchemes = authentication?.schemes.filter(scheme => selectedSchemeIds.has(scheme.id)) ?? [];
@@ -155,12 +239,43 @@ export default function CustomIntegrationsSettingsTab() {
     : definition?.auth.type === 'unsupported';
   const baseDestinations = documentedServerUrls(definition?.servers);
   const destinations = [...new Set([...baseDestinations, ...(definition?.operations.flatMap(operation => documentedServerUrls(operation.effective_servers)) ?? [])])];
-  const testOperations = definition?.operations.filter(operation =>
-    ['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason && reviewed.includes(operation.id) &&
-    (operation.effective_servers === undefined ? baseDestinations.length > 0 : documentedServerUrls(operation.effective_servers).length > 0) &&
+  const testCandidates = definition?.operations.filter(operation =>
+    ['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason &&
+    ((operation.effective_servers === undefined ? baseDestinations.length > 0 : documentedServerUrls(operation.effective_servers).length > 0) || boundCandidateEndpoint) &&
     (operation.connection_test_without_arguments ?? !operation.parameters?.length) && !(operation.request_body && typeof operation.request_body === 'object' &&
       'required' in operation.request_body && operation.request_body.required === true)) ?? [];
+  const testOperations = testCandidates.filter(operation => reviewed.includes(operation.id));
+  const testCandidate = testCandidates.find(operation => operation.id === definition?.test_operation);
   const testOperation = testOperations.find(operation => operation.id === definition?.test_operation)?.id ?? null;
+  const testFeedback = typeof status === 'object' && status.recordId === record?.id ? status : null;
+  const testFeedbackCurrent = Boolean(testFeedback?.phase === 'passed' && record?.tested && record.test_receipt && record.test_receipt === testFeedback.receipt && record.revision === testFeedback.revision && definition?.test_operation === testFeedback.operationId && !dirty);
+  function credentialEntryRequired(configured: boolean) {
+    return !configured || envelopeId !== (record?.values.vault_envelope_id ?? '');
+  }
+  const vaultRequired = authentication ? selectedSchemes.length > 0 : Boolean(definition && !['none', 'unsupported'].includes(definition.auth.type));
+  const connectionRequirements: string[] = [];
+  if (!testCandidate) connectionRequirements.push('Choose an initial safe read operation.');
+  else if (!testOperation) connectionRequirements.push(`Review ${testCandidate.method} ${testCandidate.path} as non-mutating.`);
+  if (vaultRequired && !envelopeId) connectionRequirements.push('Select an unlocked vault envelope.');
+  if (missingAuthentication) connectionRequirements.push(`Choose a documented authentication method for ${missingAuthentication} operations.`);
+  for (const field of definition?.fields ?? []) {
+    if (field.required && !field.secret && values[field.source_id ?? field.key] === undefined) connectionRequirements.push(`Set ${field.label}.`);
+  }
+  for (const scheme of selectedSchemes) {
+    if (credentialEntryRequired(scheme.configured)) {
+      for (const field of scheme.fields) {
+        if (!schemeCredentials[scheme.id]?.[field.name]?.length) connectionRequirements.push(`Enter ${field.label}.`);
+      }
+    }
+  }
+  const testBlockReason = busy ? 'Wait for the current action to finish.' : generating ? 'Wait for generation or cancellation to finish.'
+    : endpoint.edited || endpointUnavailable ? 'Save a confirmed API endpoint in Connect before testing.'
+      : !record?.configured ? 'Save the connection in Connect before testing; selecting a vault alone does not configure it.'
+        : !testOperation ? 'Choose and explicitly review an initial safe read before testing.'
+          : authenticationUnavailable ? authentication?.requires_reentry ? 'Save the required credential changes in Connect before testing.'
+            : selectedSchemes.length && !authentication?.vault_unlocked ? 'Unlock the selected vault, then save the connection in Connect to refresh its status.'
+              : 'Save the required authentication settings in Connect before testing.'
+            : dirty ? 'Save the changed connection settings or test selection before testing.' : null;
   const search = operationQuery.trim().toLowerCase();
   const matchingOperations = definition?.operations.filter(operation =>
     [operation.id, operation.method, operation.path, operation.summary, operation.unsupported_reason]
@@ -169,11 +284,19 @@ export default function CustomIntegrationsSettingsTab() {
   const visibleOperations = matchingOperations.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const previewDefinition = definition && { ...definition, fields: definition.fields.map(field => field.secret
     ? { ...field, default: undefined, enum: undefined, schema: undefined } : field) };
-  const sourceInputCount = uploads.length + Number(Boolean(docs.trim()) && !pastedAccepted) + Number(Boolean(url.trim()));
+  const primaryInputs = uploads.filter(isContractSource);
+  const sourceInputCount = primaryInputs.length + Number(Boolean(docs.trim()) && !pastedAccepted) + Number(Boolean(url.trim()));
   const emptySourceReplacement = sourcesChanged && Boolean(record?.builder?.documents.length) && sourceInputCount === 0;
   const hasProseSources = uploads.some(source => source.kind === 'prose') || Boolean(docs.trim() && !pastedAccepted && pasteFormat === 'prose') || Boolean(url.trim() && urlFormat === 'prose') || (!sourcesChanged && Boolean(record?.builder?.documents.some(source => source.kind === 'prose')));
+  const hasDiscoverySources = urlFormat === 'discover' && (Boolean(url.trim()) || uploads.some(source => source.kind === 'discover' || source.kind === 'discovery') || (!sourcesChanged && Boolean(record?.builder?.documents.some(source => source.kind === 'discover' || source.kind === 'discovery'))));
   const evidenceDocuments = collectionDocuments ?? uploads;
-  const documentEvidence = evidenceDocuments.flatMap(source => source.source_provenance ?? []);
+  const currentDiscoveryEvidence = evidenceDocuments.filter(source => source.kind === 'discovery');
+  const showingPreviousDiscovery = generating && previousDiscovery.length > 0;
+  const discoveryEvidence = showingPreviousDiscovery ? previousDiscovery : currentDiscoveryEvidence;
+  const savedDiscoveryRequests = evidenceDocuments.filter(source => source.kind === 'discover');
+  const discoverySeed = discoveryEvidence[0]?.original_url ?? discoveryEvidence[0]?.source_uri ?? savedDiscoveryRequests[0]?.original_url;
+  const discoveryNeedsRefetch = Boolean(discoveryEvidence.length || savedDiscoveryRequests.length) && !uploads.some(source => source.kind !== 'discovery' && source.kind !== 'discover' && source.text?.trim() && !source.source_collection_error) && !sourcesChanged && !(docs.trim() && !pastedAccepted);
+  const documentEvidence = evidenceDocuments.filter(isContractSource).flatMap(source => source.source_provenance ?? []);
   const sourceErrors = evidenceDocuments.filter(source => source.source_collection_error);
   const hasLatestSourceEvidence = collectionDocuments !== null;
   const sourceEvidence = hasLatestSourceEvidence ? documentEvidence : definition?.source_provenance ?? [];
@@ -285,15 +408,21 @@ export default function CustomIntegrationsSettingsTab() {
     if (preserveInputs) setPastedAccepted(named.some(source => source.name === 'Pasted documentation' && source.text === latestPaste.current.text && (source.kind === 'prose' ? 'prose' : 'structured') === latestPaste.current.format));
     else {
       setDocs(''); setUrl(''); setPastedAccepted(false);
-      setUrlFormat(documents?.find(source => typeof source.original_url === 'string' || typeof source.url === 'string')?.kind === 'prose' ? 'prose' : 'structured');
+      const publicSource = documents?.find(source => typeof source.original_url === 'string' || typeof source.url === 'string');
+      setUrlFormat(!publicSource || publicSource.kind === 'discover' || publicSource.kind === 'discovery' || publicSource.discovered_contract === true ? 'discover' : publicSource.kind === 'prose' ? 'prose' : 'structured');
       setPasteFormat(named.find(source => source.name === 'Pasted documentation')?.kind === 'prose' ? 'prose' : 'structured');
     }
   }
   function restoreProseReview(item: CustomIntegrationRecord | null) {
     setProseReview({ scope: proseReviewScope(item), checked: Boolean(item?.builder?.prose_grounding?.matches_draft && item.values.prose_inventory_ack === true && item.values.prose_inventory_revision === item.revision), changed: false });
   }
-  function showRecord(item: CustomIntegrationRecord | null) {
-    setReplacementAcceptedKey(null); restoreProseReview(item);
+  function restoreEndpoint(item: CustomIntegrationRecord | null) {
+    const binding = item?.draft.endpoint_binding;
+    const options = item?.authentication?.endpoint_options ?? [];
+    setEndpoint({ scope: binding?.server_scope ?? (options.length === 1 ? options[0].scope : ''), url: binding?.api_base_url ?? '', httpAcknowledged: binding?.insecure_http_acknowledged === true, edited: false });
+  }
+  function showRecord(item: CustomIntegrationRecord | null, resumeStep = true) {
+    setReplacementAcceptedKey(null); restoreProseReview(item); restoreEndpoint(item);
     setRecord(item); setDefinition(item?.draft ?? null); restoreAuthentication(item);
     setEnvelopeId(typeof item?.values.vault_envelope_id === 'string' ? item.values.vault_envelope_id : '');
     setReviewed(Array.isArray(item?.values.reviewed_reads) ? item.values.reviewed_reads : []);
@@ -303,8 +432,9 @@ export default function CustomIntegrationsSettingsTab() {
     setOperationQuery(''); setOperationPage(0);
     setError(item?.builder?.error ?? (item?.builder?.status === 'interrupted' ? 'Generation was interrupted. Review the saved conversation and retry.' : null));
     setStatus(''); setDirty(false); setCancellingJob(false);
+    if (resumeStep) setStep(!item?.draft.operations.length ? 1 : item.active && !(item.has_pending_replacement ?? item.active_revision !== item.revision) ? 5 : item.tested && item.test_receipt ? 5 : item.configured && !item.authentication?.requires_reentry ? 4 : 2);
     const owner = [...jobs.current.values()].reverse().find(candidate => candidate.recordId === (item?.id ?? null) && builderPending(candidate.job.status));
-    activeJob.current = owner ?? null;
+    activeJob.current = owner ?? null; setPreviousDiscovery(owner?.previousDiscovery ?? []);
     setCancellingJob(Boolean(owner?.cancelling));
     setBuilderJob(owner?.job ?? (item?.builder ? { job_id: item.builder.job_id, status: item.builder.status, phase: item.builder.phase, cleanup_error: item.builder.cleanup_error, error: item.builder.error } : null));
   }
@@ -319,9 +449,9 @@ export default function CustomIntegrationsSettingsTab() {
       const owner = activeJob.current;
       if (fresh?.builder && owner?.recordId === id && fresh.builder.job_id === owner.jobId && !builderPending(fresh.builder.status)) {
         applyBuilderJob({ job_id: owner.jobId, status: fresh.builder.status, error: fresh.builder.error, record: fresh }, owner);
-      } else if (fresh && (owner?.recordId === id || builderPending(fresh.builder?.status))) showRecord(fresh);
+      } else if (fresh && (owner?.recordId === id || builderPending(fresh.builder?.status))) showRecord(fresh, false);
       else if (fresh) {
-        if (editEpoch.current === edits) showRecord(fresh);
+        if (editEpoch.current === edits) showRecord(fresh, false);
         else {
           setRecord(fresh);
           if (credentialRealm(cached) !== credentialRealm(fresh) || (fresh.authentication?.requires_reentry && !cached?.authentication?.requires_reentry)) {
@@ -351,7 +481,7 @@ export default function CustomIntegrationsSettingsTab() {
     await perform(async () => {
       if (files.some(file => !/\.(json|ya?ml|txt|md|markdown|html?)$/i.test(file.name))) throw new Error('Choose OpenAPI/Swagger JSON/YAML or UTF-8 text, Markdown or HTML. PDF/binary needs a text export; no OCR or document execution is used.');
       const existing = [...uploads, ...(docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs }] : [])];
-      validateSources([...existing.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), ...files]);
+      validateSources([...existing.filter(isContractSource).map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), ...files]);
       const documents = await Promise.all(files.map(file => new Promise<IntegrationNamedDocument>((resolve, reject) => {
         const prose = /\.(txt|md|markdown|html?)$/i.test(file.name);
         const reader = new FileReader();
@@ -366,7 +496,7 @@ export default function CustomIntegrationsSettingsTab() {
         reader.onabort = () => reject(new Error(`Reading ${file.name} was cancelled. Reselect the file and retry.`));
         if (prose) reader.readAsArrayBuffer(file); else reader.readAsText(file);
       })));
-      validateSources([...existing, ...documents].map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
+      validateSources([...existing, ...documents].filter(isContractSource).map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })));
       setUploads(current => [...current, ...documents]); setSourcesChanged(true);
     });
   }
@@ -401,8 +531,8 @@ export default function CustomIntegrationsSettingsTab() {
     if (metadataRevision && record?.id && !sourcesChanged && !pendingPaste) return [];
     const sources = [...uploads, ...(pendingPaste ? [{ name: 'Pasted documentation', text: docs, ...(pasteFormat === 'prose' ? { kind: 'prose' as const } : {}) }] : [])];
     const includeUrl = Boolean(url.trim() && (!metadataRevision || sourcesChanged));
-    validateSources(sources.map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), includeUrl);
-    return [...(includeUrl ? [{ url: url.trim(), ...(urlFormat === 'prose' ? { kind: 'prose' as const } : {}) }] : []), ...sources];
+    validateSources(sources.filter(isContractSource).map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), includeUrl);
+    return [...(includeUrl ? [{ url: url.trim(), ...(urlFormat !== 'structured' ? { kind: urlFormat } : {}) }] : []), ...sources.filter(isContractSource)];
   }
   function clearPendingCredentials() {
     setCredentials({}); setSchemeCredentials({});
@@ -413,13 +543,25 @@ export default function CustomIntegrationsSettingsTab() {
     setCredentialNotice('The credential realm changed. Re-enter unsaved credentials for the selected envelope and fixed settings; stored values are not refilled.');
     setDirty(true);
   }
+  function changeAuthentication(patch: Record<string, number | undefined>) {
+    setAuthSelections(current => {
+      const next = { ...current };
+      for (const [id, index] of Object.entries(patch)) {
+        if (index === undefined) delete next[id]; else next[id] = index;
+      }
+      return next;
+    });
+    clearPendingCredentials();
+    setOauth(current => Object.fromEntries(Object.entries(current).map(([id, config]) => [id, { ...config, reviewed: false }])));
+    setDirty(true);
+  }
   function changeOAuth(id: string, patch: Partial<CustomIntegrationOAuth>) {
     setOauth(current => ({ ...current, [id]: { ...current[id], ...patch, reviewed: false } }));
     clearPendingCredentials(); setDirty(true);
   }
   function applyBuilderRecord(item: CustomIntegrationRecord, preserveSourceInputs = false) {
     item = cacheRecords([item]).find(saved => saved.id === item.id) ?? item;
-    setRecord(item); setDefinition(item.draft); restoreAuthentication(item); clearPendingCredentials();
+    setRecord(item); setDefinition(item.draft); restoreAuthentication(item); restoreEndpoint(item); clearPendingCredentials();
     if (activeJob.current) activeJob.current.recordId = item.id;
     setValues(current => ({ ...fieldValues(item.draft, item), ...current }));
     setReviewed(Array.isArray(item.values.reviewed_reads) ? item.values.reviewed_reads : []);
@@ -447,6 +589,8 @@ export default function CustomIntegrationsSettingsTab() {
     if (builderPending(job.status)) owner.recordId = job.record_id ?? job.record?.id ?? owner.recordId;
     if (visible) setBuilderJob(owner.job);
     if (builderPending(job.status)) return;
+    owner.previousDiscovery = undefined;
+    if (visible) setPreviousDiscovery([]);
     const resultRecord = job.record && (!job.record.builder || job.record.builder.job_id === job.job_id) ? job.record : null;
     if (resultRecord) { owner.recordId = resultRecord.id; cacheRecords([resultRecord]); }
     else cacheRecords(recordCache.current);
@@ -455,23 +599,25 @@ export default function CustomIntegrationsSettingsTab() {
     if (resultRecord) applyBuilderRecord(resultRecord, job.status !== 'completed');
     if (job.status === 'completed') {
       setProseReview(resultRecord ? { scope: proseReviewScope(resultRecord), checked: false, changed: true } : null);
-      setStatus(owner.kind === 'import' ? 'Catalog import completed without AI generation. Review native source coverage and the canonical operation inventory before saving.'
-        : owner.kind === 'metadata' ? 'Metadata generation completed. Review the canonical catalog and connection settings before saving.'
-          : 'Builder operation completed. Review the saved draft and source coverage before continuing.');
+      setStatus(resultRecord?.draft.operations.length
+        ? owner.kind === 'import' ? 'Catalog imported. Review the APIs that were found.' : 'Draft built. Review the API catalog next.'
+        : 'Documentation processed. Answer any questions in Describe to continue.');
       if (owner.kind !== 'import') setMessage(''); setDirty(true);
+      if (resultRecord?.draft.operations.length) navigate(2);
     } else if (job.status === 'cancelled') setStatus(`${owner.kind === 'import' ? 'Source import' : 'Generation'} cancelled; no remote rollback was performed. The installed integration is unchanged.`);
     else setError(job.error ?? job.record?.builder?.error ?? `${owner.kind === 'import' ? 'Source import' : 'Generation'} ${job.status}. Review the saved draft and retry.`);
   }
   function applyImportedDefinition(result: IntegrationBuildResult) {
     setQuestions(result.questions); setCollectionDocuments(null);
     if (result.definition) {
-      setProseReview(null);
+      setProseReview(null); restoreEndpoint(null);
       setDefinition(result.definition); setValues(fieldValues(result.definition)); clearPendingCredentials(); setAuthenticationStale(true); setCaChanges({}); setCaOrigin('');
       setReviewed([]); setDirty(true); setOperationQuery(''); setOperationPage(0);
+      if (result.definition.operations.length) navigate(2);
     }
   }
   async function importCatalog() {
-    if (activeJob.current || busy || hasProseSources) return;
+    if (activeJob.current || busy || hasProseSources || hasDiscoverySources) return;
     let documents: IntegrationDocument[];
     try { documents = builderDocuments(); } catch (cause) { setError(String(cause)); return; }
     if (documents.some(source => !('name' in source) && 'url' in source)) { await build('import', documents); return; }
@@ -481,29 +627,40 @@ export default function CustomIntegrationsSettingsTab() {
       setStatus(result.reply || 'Catalog imported. Review coverage before configuring or activating.');
     });
   }
+  async function refetchDiscovery() {
+    if (!discoverySeed || busy || generating) return;
+    const independent = uploads.filter(source => isContractSource(source) && !source.discovered_contract);
+    const pendingPaste = docs.trim() && !pastedAccepted ? [{ name: 'Pasted documentation', text: docs, ...(pasteFormat === 'prose' ? { kind: 'prose' as const } : {}) }] : [];
+    try { validateSources([...independent, ...pendingPaste].map(source => ({ name: source.name, size: new TextEncoder().encode(source.text).byteLength })), true); }
+    catch (cause) { setError(String(cause)); return; }
+    await build('metadata', [{ url: discoverySeed, kind: 'discover' }, ...independent, ...pendingPaste]);
+  }
   async function build(kind: 'metadata' | 'import' = 'metadata', suppliedDocuments?: IntegrationDocument[]) {
     if (activeJob.current || busy) return;
+    if (kind === 'metadata' && discoveryNeedsRefetch && !suppliedDocuments) { setError('Bounded navigation is not an exact replay source. Explicitly refetch discovery or supply a complete specification.'); return; }
     let documents: IntegrationDocument[];
     try { documents = suppliedDocuments ?? builderDocuments(kind === 'metadata'); } catch (cause) { setError(String(cause)); return; }
     if (kind === 'metadata' && !message.trim() && !documents.length && !record?.builder?.documents.length) return;
     if (kind === 'import' && !documents.length) { setError('Add a public structured specification URL or document before importing.'); return; }
     const jobId = crypto.randomUUID();
-    const owner: BuilderOwner = { jobId, recordId: record?.id ?? null, kind,
+    const owner: BuilderOwner = { jobId, recordId: record?.id ?? null, kind, previousDiscovery: discoveryEvidence,
       job: { job_id: jobId, status: 'running', phase: kind === 'import' ? 'Collecting public specifications and explicitly supplied documentation…' : 'Generating metadata with the configured AI provider…' } };
     jobs.current.set(jobId, owner);
     activeJob.current = owner;
-    setBuilderJob(owner.job);
+    setBuilderJob(owner.job); setPreviousDiscovery(owner.previousDiscovery ?? []);
     setError(null); setStatus(''); setCancellingJob(false);
     const requestMessage = message.trim() || DEFAULT_BUILD_REQUEST;
     if (kind === 'metadata') setHistory(items => [...items, { role: 'user', content: requestMessage }]);
     try {
+      const builderCurrent = previewDefinition ? { ...previewDefinition } : null;
+      if (builderCurrent) delete builderCurrent.endpoint_binding;
       const pending = kind === 'import' ? customIntegrationsImportPublic({ id: record?.id ?? null, jobId: owner.jobId, documents })
-        : customIntegrationsBuild({ id: record?.id ?? null, jobId: owner.jobId, message: requestMessage, documents, history, current: previewDefinition });
+        : customIntegrationsBuild({ id: record?.id ?? null, jobId: owner.jobId, message: requestMessage, documents, history, current: builderCurrent });
       void pollBuilderJob(owner);
       const result = await pending;
       if (!mounted.current || jobs.current.get(owner.jobId) !== owner || !builderPending(owner.job.status) || (result.job_id && result.job_id !== owner.jobId)) return;
       if (result.record || result.status) {
-        applyBuilderJob({ job_id: owner.jobId, status: result.status ?? 'completed', record: result.record, error: result.error, phase: result.phase, cleanup_error: result.cleanup_error }, owner);
+        applyBuilderJob({ job_id: owner.jobId, status: result.status ?? 'completed', record: result.record, error: result.error, phase: result.phase, cleanup_error: result.cleanup_error, source_progress: result.source_progress }, owner);
       } else {
         owner.job = { job_id: owner.jobId, status: 'completed' };
         if (activeJob.current !== owner) {
@@ -538,6 +695,25 @@ export default function CustomIntegrationsSettingsTab() {
     } catch (cause) {
       if (activeJob.current === owner) setError(`Cancellation was not acknowledged: ${String(cause)}. Generation may still be running; retry cancellation or check status.`);
     } finally { owner.cancelling = false; if (activeJob.current === owner) setCancellingJob(false); }
+  }
+  async function saveEndpoint() {
+    if (!definition || !endpointOption || !endpointValid || (endpointIsHttp && !endpoint.httpAcknowledged) || generating || busy) return;
+    const owner = selection.current;
+    await perform(async () => {
+      let saved: CustomIntegrationRecord;
+      try {
+        saved = await customIntegrationsSave(record?.id ?? null, { ...definition, endpoint_binding: {
+          server_scope: endpoint.scope, api_base_url: endpoint.url.trim(), insecure_http_acknowledged: endpointIsHttp && endpoint.httpAcknowledged,
+        } });
+      } catch (cause) { if (record) return failedNativeAction(cause, record.id, owner); throw cause; }
+      if (!mounted.current) return;
+      if (selection.current !== owner) { cacheRecords([saved]); return; }
+      saved = updateRecord(saved); setDefinition(saved.draft); restoreAuthentication(saved); restoreEndpoint(saved); clearPendingCredentials();
+      // Pending documentation/uploads and the unsent conversation remain local.
+      setDirty(true); setReplacementAcceptedKey(null);
+      useAgentsStore.getState().setAgents(await agentsList());
+      setStatus('Draft endpoint saved. Add connection settings next. The installed connection is unchanged.');
+    });
   }
   async function save() {
     await perform(async () => {
@@ -612,23 +788,41 @@ export default function CustomIntegrationsSettingsTab() {
     });
   }
   async function test() {
+    if (!record) return;
+    const version = selection.current;
+    const operation = record.draft.operations.find(item => item.id === record.draft.test_operation);
+    const feedback: ConnectionTestFeedback = { kind: 'connection-test', attempt: crypto.randomUUID(), phase: 'running', recordId: record.id,
+      operationId: record.draft.test_operation, operation: operation ? `${operation.method} ${operation.path}` : 'Saved connection test', revision: record.revision,
+      message: 'Sending the reviewed request. Waiting for the native result…' };
+    const relevant = () => mounted.current && selection.current === version;
+    const publish = (next: ConnectionTestFeedback) => {
+      if (relevant()) setStatus(current => typeof current === 'object' && current.attempt === feedback.attempt ? next : current);
+    };
     await perform(async () => {
-      if (!record) return;
-      const version = selection.current;
-      let result: Awaited<ReturnType<typeof customIntegrationsTest>>;
-      try { result = await customIntegrationsTest(record.id); }
-      catch (cause) {
-        setReplacementAcceptedKey(null);
-        return failedNativeAction(cause, record.id, version);
+      setStatus(feedback);
+      try {
+        let result: Awaited<ReturnType<typeof customIntegrationsTest>>;
+        try { result = await customIntegrationsTest(record.id); }
+        catch (cause) {
+          setReplacementAcceptedKey(null);
+          return await failedNativeAction(cause, record.id, version);
+        }
+        if (!relevant()) return;
+        const updated = (await customIntegrationsList()).find(item => item.id === record.id);
+        if (!relevant()) return;
+        if (!updated) throw new Error('Integration no longer exists. Reopen it before continuing.');
+        updateRecord(updated);
+        publish({ ...feedback, phase: result.ok ? 'passed' : 'failed', message: result.message, revision: result.revision ?? feedback.revision, receipt: result.test_receipt ?? updated.test_receipt ?? undefined });
+      } catch (cause) {
+        publish({ ...feedback, phase: 'failed', message: cause instanceof Error ? cause.message : String(cause) });
+        throw cause;
       }
-      const updated = (await customIntegrationsList()).find(item => item.id === record.id);
-      if (!updated) throw new Error('Integration no longer exists. Reopen it before continuing.');
-      updateRecord(updated); setStatus(result.message);
     });
   }
   async function activate() {
     await perform(async () => {
       if (!record) return;
+      if (endpoint.edited || endpointUnavailable) throw new Error('Save a valid native API endpoint for the candidate before activation.');
       if (!coverageAllowsActivation) throw new Error('Resolve supplied-source coverage and save an explicit review of this exact prose inventory before activation.');
       if (!record.test_receipt || dirty) throw new Error('Run a fresh connection test for this saved revision before activation.');
       if (record.active && !replacementAccepted) throw new Error('Review this exact replacement and acknowledge its newly exposed authority before activation.');
@@ -661,42 +855,54 @@ export default function CustomIntegrationsSettingsTab() {
   }
 
   return (
-    <div className="ise-tab custom-integrations-tab" onChangeCapture={() => { editEpoch.current++; }} onClickCapture={event => {
-      if ((event.target as Element).closest?.('button')) editEpoch.current++;
+    <div ref={wizard} className="ise-tab custom-integrations-tab" onChangeCapture={() => { editEpoch.current++; }} onClickCapture={event => {
+      if ((event.target as Element).closest?.('button') && !(event.target as Element).closest?.('[data-wizard-navigation]')) editEpoch.current++;
     }}>
       <header className="ise-header">
         <h2>Custom Integrations</h2>
-        <p className="ise-subtitle">Import, review, test, then activate a standalone REST agent.</p>
+        <p hidden={step !== 1} className="ise-subtitle">Build an agent from API docs, one step at a time.</p>
       </header>
+      <details className="ci-reference"><summary>Supported APIs and safety limits</summary>
       <p>Combine OpenAPI/Swagger JSON/YAML with public prose URLs, uploaded UTF-8 text/Markdown/HTML, or pasted documentation. Choose prose explicitly; malformed structured input is never silently reinterpreted. Native collection can resolve public structured references, but prose exhaustiveness cannot be proven.</p>
       <p>Native execution supports documented public/None, Basic, API-key header/query, bearer, and OAuth2 client-credentials authentication, plus static GET, POST, PUT, PATCH, DELETE routes and supported parameterized paths, query/header encodings, JSON and URL-encoded forms, multipart uploads, and bounded JSON/text/XML/binary responses. Only explicitly reviewed non-mutating GET/POST operations can run without approval; other supported operations require approval of the exact native request. Unsupported contracts remain visible and non-executable.</p>
-      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Files require user-selected native handles and exact approval, not model-supplied filesystem paths. Only explicitly supplied documentation URLs are fetched; navigation links never authorize a site crawl. Server templates, interactive OAuth, mTLS, and custom signing remain unsupported.</p>
+      <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Files require user-selected native handles and exact approval, not model-supplied filesystem paths. {urlFormat === 'discover' || hasDiscoverySources ? 'Discover mode may follow bounded relevant documentation links under native scope; it never proves a complete website inventory.' : 'Only explicitly supplied documentation URLs are fetched; navigation links never authorize a site crawl.'} General server-variable expansion, interactive OAuth, mTLS, and custom signing remain unsupported; use Connect to confirm a concrete API base.</p>
       <p>Activation requires a reviewed non-file connection test with no unmanaged arguments. File-only services without such a safe read cannot activate; binary connection tests remain unsupported. Requests, including multipart framing, are limited to 256 KiB and responses to 1 MiB. Native file handles expire after five minutes.</p>
-      {error && <p role="alert">{error}</p>}
-      {status && <p role="status">{status}</p>}
+      </details>
+      {error && !(step === 4 && testFeedback?.phase === 'failed') && <p className="ci-feedback ci-feedback-error" role="alert">{error}</p>}
+      {typeof status === 'string' && status && <p className="ci-feedback" role="status">{status}</p>}
+      {record?.active_recovery && <p className="ci-feedback ci-feedback-error" role="alert">{record.active_recovery}</p>}
+      {record?.active && <div className="ci-installed"><strong>{record.enabled ? 'Installed version is running' : 'Installed version is disabled'}</strong><span>Draft changes stay separate until you activate them.</span><button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(5)}>Manage installed version</button></div>}
       <label className="custom-integration-picker">Saved integrations
         <select aria-label="Saved integrations" value={record?.id ?? ''} disabled={busy} onChange={event => openRecord(event.target.value)}>
           <option value="">New integration</option>
           {records.map(item => <option key={item.id} value={item.id}>{item.draft.name}{item.enabled ? ' — active' : ' — inactive'}</option>)}
         </select>
       </label>
-      <section className="ise-section" aria-label="Integration builder">
-        <h3>Build with documentation</h3>
-        <p>Do not put credentials in the request or documentation. Use the separate encrypted connection form.</p>
-        <p>Generate metadata using the AI provider already configured in Settings, or import the catalog without AI. Native code preserves the full canonical operation inventory and documented setting constraints. Generation never configures, tests, activates, or calls the product API.</p>
-        <ol className="custom-integration-history" aria-label="Conversation" aria-live="polite">
+      <nav className="ci-stepper" aria-label="Integration setup steps" data-wizard-navigation>
+        <ol>{steps.map((label, index) => <li key={label}><button type="button" aria-label={`Step ${index + 1}: ${label}`} aria-current={step === index + 1 ? 'step' : undefined} disabled={index > 0 && !definition && !(index === 4 && record?.active)} onClick={() => navigate(index + 1)}><span className="ci-step-number" aria-hidden="true">{index + 1}</span><span>{label}</span></button></li>)}</ol>
+      </nav>
+      {generating && step !== 1 && <div className="ci-feedback" role="status"><span>{builderProgress}</span><button type="button" className="ise-btn-secondary" disabled={cancellingJob} onClick={() => void cancelGeneration()}>{cancellingJob ? 'Cancelling…' : publicImporting ? 'Cancel import' : 'Cancel generation'}</button></div>}
+      <section hidden={step !== 1} className="ise-section ci-step-panel" aria-label="Integration builder">
+        <h3 data-step-title="1" tabIndex={-1}>Describe your integration</h3>
+        <p className="ci-step-intro">Start with the API docs. Add an optional request to guide your agent.</p>
+        {history.length > 0 && <details className="ci-disclosure"><summary>Conversation history</summary><ol className="custom-integration-history" aria-label="Conversation" aria-live="polite">
           {history.map((item, index) => <li key={index}><strong>{item.role === 'user' ? 'You' : 'Importer'}</strong><p>{item.content}</p></li>)}
-        </ol>
+        </ol></details>}
         {questions.length > 0 && <ul aria-label="Questions">{questions.map((question, index) => <li key={index}>{question}</li>)}</ul>}
         <fieldset disabled={busy || generating} className="custom-integration-fields">
-          <label>Request or revision<textarea value={message} rows={2} onChange={event => setMessage(event.target.value)} /></label>
-          <label>Documentation URL format<select value={urlFormat} onChange={event => { setUrlFormat(event.target.value as 'structured' | 'prose'); if (url.trim()) setSourcesChanged(true); }}>
+          <label>Documentation URL<input type="url" placeholder="https://docs.example.com/api" value={url} onChange={event => { setUrl(event.target.value); setSourcesChanged(true); }} aria-describedby="custom-url-limit" /></label>
+          <small id="custom-url-limit">We’ll look for the API reference and specification. Keep credentials out of this step.</small>
+          <label>Request or revision<textarea value={message} rows={2} placeholder="Optional: an agent to manage workflows and executions" onChange={event => setMessage(event.target.value)} /></label>
+          <details className="ci-disclosure"><summary>Documentation options</summary>
+          <label>Documentation URL format<select value={urlFormat} onChange={event => { setUrlFormat(event.target.value as 'discover' | 'structured' | 'prose'); if (url.trim()) setSourcesChanged(true); }}>
+            <option value="discover">Discover documentation (agent)</option>
             <option value="structured">Structured: OpenAPI / Swagger</option><option value="prose">Prose (UTF-8 text, Markdown or HTML)</option>
           </select></label>
-          <label>Documentation URL<input type="url" value={url} onChange={event => { setUrl(event.target.value); setSourcesChanged(true); }} aria-describedby="custom-url-limit" /></label>
-          <small id="custom-url-limit">Query-free public HTTPS URLs only; explicitly choose structured OpenAPI/Swagger or prose text/Markdown/HTML. Native validation controls public-address, redirect and reference policy; the browser does not fetch these URLs. Authenticated, signed-query, private or login-gated documentation must be exported and uploaded. Product credentials and server trust do not authorize documentation collection; no browser login is used.</small>
-          <small>Revisions reuse saved snapshots and their source formats without refetching. Edit source inputs or explicitly queue a URL again for fresh collection; unsupplied prose links remain unvisited and outside the provided scope.</small>
+          <small>{urlFormat === 'discover' ? 'Discover mode lets the native documentation agent visit the supplied URL and bounded relevant documentation links to find complete specifications. Native scope, redirect and size limits control access; the browser does not fetch pages. No browser login or product credentials are supplied to discovery.' : 'Query-free public HTTPS URLs only; explicitly choose structured OpenAPI/Swagger or prose text/Markdown/HTML. Native validation controls public-address, redirect and reference policy; the browser does not fetch these URLs. Authenticated, signed-query, private or login-gated documentation must be exported and uploaded. Product credentials and server trust do not authorize documentation collection; no browser login is used.'}</small>
+          <small>{urlFormat === 'discover' ? 'Complete saved specifications can be reused without a fetch. Bounded navigation views are not exact document snapshots; nav-only attempts need explicit Refetch discovery source or a complete exported specification. Discovery decisions and limits are shown separately from API contracts.' : 'Revisions reuse saved snapshots and their source formats without refetching. Edit source inputs or explicitly queue a URL again for fresh collection; unsupplied prose links remain unvisited and outside the provided scope.'}</small>
           {url.trim() && !sourcesChanged && <button type="button" className="ise-btn-secondary" onClick={() => setSourcesChanged(true)}>Queue URL for fresh collection</button>}
+          </details>
+          <details className="ci-disclosure"><summary>Upload or paste documentation</summary>
           <label>Upload API documents<input type="file" multiple accept=".json,.yaml,.yml,.txt,.md,.markdown,.html,.htm,application/json,application/yaml,text/yaml,text/plain,text/markdown,text/html" aria-describedby="custom-upload-limits" onChange={event => {
             const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void uploadFiles(files);
           }} /></label>
@@ -713,24 +919,50 @@ export default function CustomIntegrationsSettingsTab() {
             }
             setDocs(text); setPastedAccepted(false); setSourcesChanged(true);
           }} /></label>
+          </details>
         </fieldset>
-        {uploads.length > 0 && <ul className="custom-integration-uploads" aria-label="Uploaded API documents">
-          {uploads.map((source, index) => <li key={`${source.name}:${index}`}><span>{source.name}</span>{source.kind === 'prose' && <small>Prose · unproven exhaustiveness</small>}
+        {primaryInputs.length > 0 && <ul className="custom-integration-uploads" aria-label="Uploaded API documents">
+          {uploads.map((source, index) => source.kind === 'discovery' || source.kind === 'discover' ? null : <li key={`${source.name}:${index}`}><span>{source.name}</span>{source.kind === 'prose' && <small>Prose · unproven exhaustiveness</small>}
             <button type="button" className="ise-btn-secondary" disabled={busy || generating} aria-label={`Remove ${source.name}`} onClick={() => { setUploads(current => current.filter((_, position) => position !== index)); setSourcesChanged(true); }}>Remove</button>
           </li>)}
         </ul>}
         {emptySourceReplacement && <p>Add at least one replacement source or discard source edits and reuse saved sources. Empty documents means reuse, not deletion; the saved sources are unchanged.</p>}
         {sourcesChanged && Boolean(record?.builder?.documents.length) && <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => restoreSourceSnapshots(record?.builder?.documents)}>Reuse saved sources</button>}
-        {hasProseSources && <p>Import catalog accepts structured OpenAPI/Swagger only. Use Generate or Revise for prose or mixed sources; prose exhaustiveness cannot be proven.</p>}
-        <div className="custom-integration-pages">
-          <button type="button" className="ise-btn-secondary" disabled={busy || generating || emptySourceReplacement || sourceInputCount === 0 || hasProseSources} onClick={() => void importCatalog()}>{publicImporting ? 'Importing…' : 'Import catalog'}</button>
-          <button className="ise-btn-primary" disabled={busy || generating || emptySourceReplacement || (!message.trim() && sourceInputCount === 0 && !record?.builder?.documents.length)} onClick={() => void build()}>
+        {(hasProseSources || hasDiscoverySources) && <p className="ci-hint">Generation creates an inactive draft. Connection and activation come later.</p>}
+        <div className="custom-integration-pages ci-step-actions ci-build-actions">
+          <details className="ci-import"><summary>Import without AI</summary><p>For an OpenAPI / Swagger export, choose Structured in Documentation options or upload the file.</p><button type="button" className="ise-btn-secondary" disabled={busy || generating || emptySourceReplacement || sourceInputCount === 0 || hasProseSources || hasDiscoverySources} onClick={() => void importCatalog()}>{publicImporting ? 'Importing…' : 'Import catalog'}</button></details>
+          <button className="ise-btn-primary" disabled={busy || generating || emptySourceReplacement || discoveryNeedsRefetch || (!message.trim() && sourceInputCount === 0 && !record?.builder?.documents.length)} onClick={() => void build()}>
             {builderJob?.status === 'cleanup_pending' ? 'Cleanup pending…' : generating ? publicImporting ? 'Working…' : 'Generating…' : busy ? 'Working…' : definition ? 'Revise draft' : 'Generate draft'}
           </button>
           {generating && <button type="button" className="ise-btn-secondary" disabled={cancellingJob} onClick={() => void cancelGeneration()}>{cancellingJob ? 'Cancelling…' : publicImporting ? 'Cancel import' : 'Cancel generation'}</button>}
         </div>
         {generating && <p role="status"><span>{builderProgress}</span> You can select another saved integration while this job runs.</p>}
+        {generating && builderJob?.source_progress?.stage === 'discovering_documents' && <p role="status">Native discovery progress: {builderJob.source_progress.decisions ?? 'unreported'} decisions; {builderJob.source_progress.primary_documents ?? 'unreported'} primary documents; {builderJob.source_progress.decoded_bytes ?? 'unreported'} decoded bytes. Native limits are 8 decisions and 120 seconds, not a promise that website coverage is complete.</p>}
       </section>
+      <section hidden={step !== 2} className="ise-section ci-step-panel" aria-label="Draft preview">
+      <h3 data-step-title="2" tabIndex={-1}>Review the API catalog</h3>
+      <p className="ci-step-intro">Check what was found. All documented operations stay listed, including those that cannot run yet.</p>
+      <details className="ci-disclosure"><summary>Source evidence and diagnostics</summary>
+      {(discoveryEvidence.length > 0 || savedDiscoveryRequests.length > 0) && <section className="ise-section" aria-label="Documentation discovery evidence">
+        <h3>Documentation discovery evidence</h3>
+        {showingPreviousDiscovery && <p>Previous attempt: this saved navigation trace remains visible until the current run returns a result.</p>}
+        {discoveryNeedsRefetch && <p>Bounded navigation is not an exact replay source. Refetch discovery explicitly or supply a complete specification before revising.</p>}
+        <button type="button" className="ise-btn-secondary" disabled={busy || generating || !discoverySeed} onClick={() => void refetchDiscovery()}>Refetch discovery source</button>
+        <p>Visited pages are navigation only, not an API contract or prose extraction. Only complete discovered specifications form primary contracts. These decisions do not prove a complete website inventory.</p>
+        <p>Native discovery is bounded to 8 model decisions and 120 seconds; at most 16 primary documents, 2 MiB per document and 8 MiB total plus bounded references. Navigation views are at most 16 KiB with 64 offered links; limits and failures are explicit, not hidden completeness.</p>
+        <ul className="custom-integration-source-evidence" aria-label="Visited documentation pages">{discoveryEvidence.map((source, index) => <li key={`${source.source_id ?? source.source_uri}:${index}`}>
+          <h4>{source.name}</h4><p>Visited source: <code>{source.source_uri}</code></p>
+          {source.original_url && <p>Original discovery URL: <code>{source.original_url}</code></p>}
+          <p>Fetched source hash: <code>{source.hash}</code>{source.raw_bytes !== undefined ? ` — ${source.raw_bytes} raw bytes` : ''}. The bounded navigation view is not an exact replay snapshot.</p>
+          {source.truncated && <p>Navigation text was truncated to its native view limit; it is not a complete document or API contract.</p>}
+          {source.links_truncated && <p>Offered links were truncated to the native link limit; this is not all-linked-site coverage.</p>}
+          <details><summary>Native bounded navigation view</summary><pre>{source.visible_text}</pre></details>
+          {source.links?.length ? <ul aria-label={`Offered links for ${source.name}`}>{source.links.map(link => <li key={link.link_id}>{link.label} — <code>{link.url}</code> — {link.link_id}</li>)}</ul> : null}
+          {source.discovery_decision?.action === 'follow' ? <p>Follow decision: {source.discovery_decision.link_id}</p>
+            : source.discovery_decision?.action === 'stop' ? <><p>Stop decision: supply the requested documentation before continuing.</p><ul aria-label={`Discovery questions for ${source.name}`}>{source.discovery_decision.questions.map((question, questionIndex) => <li key={questionIndex}>{question}</li>)}</ul></> : <p>Discovery decision not reported.</p>}
+          {source.source_collection_error && <p>Native discovery limit/failure: {source.source_collection_error}</p>}
+        </li>)}</ul>
+      </section>}
       {(sourceEvidence.length > 0 || sourceErrors.length > 0) && <section className="ise-section" aria-label="Native source evidence">
         <h3>Source collection evidence</h3>
         <p>{hasLatestSourceEvidence ? 'Latest persisted source snapshots, not uncollected pending inputs.' : 'Evidence for the current canonical draft.'} References contribute schemas/contracts only; their unrelated root paths are not promoted into primary APIs.</p>
@@ -749,21 +981,22 @@ export default function CustomIntegrationsSettingsTab() {
       </section>}
       {(unvisitedLinks.length > 0 || linkLimitReached) && <section className="ise-section" aria-label="Documentation links outside collection scope">
         <h3>Documentation links</h3>
-        <p>Only explicitly supplied public URLs are collected. Links discovered in prose are not crawled or proof of all-linked-site coverage; supply required documentation explicitly or upload a text export.</p>
-        {linkLimitReached && <p>Link discovery limit reached. The displayed navigation links are bounded, not a complete site inventory; no additional links were fetched.</p>}
+        <p>{hasDiscoverySources ? 'Discover mode records bounded native follow/stop decisions separately above. The following unvisited/out-of-scope links are not complete website coverage or API contracts.' : 'Only explicitly supplied public URLs are collected. Links discovered in prose are not crawled or proof of all-linked-site coverage; supply required documentation explicitly or upload a text export.'}</p>
+        {linkLimitReached && <p>{hasDiscoverySources ? 'Link discovery limit reached. The offered links and native follow/stop decisions are bounded, not a complete site inventory.' : 'Link discovery limit reached. The displayed navigation links are bounded, not a complete site inventory; no additional links were fetched.'}</p>}
         <ul className="custom-integration-source-evidence" aria-label="Unvisited documentation links">{unvisitedLinks.map((link, index) => <li key={`${link.url}:${index}`}><code>{link.url}</code> — {link.status === 'supplied' ? 'Explicitly supplied; inspect native collection status' : link.status === 'blocked_scheme' ? 'Unvisited — blocked link scheme' : 'Unvisited — outside supplied scope'}</li>)}</ul>
       </section>}
+      </details>
       {definition && <>
-        <section className="ise-section" aria-label="Draft preview">
-          <h3>{definition.name}</h3>
+          <h4 className="ci-agent-name">{definition.name}</h4>
           <p>{definition.description}</p>
-          {record?.active_recovery && <p role="alert">{record.active_recovery}</p>}
           <p>{record?.enabled ? 'An active version is installed. Connection changes require a new test and activation.' : 'Inactive draft. Review destinations and coverage before activation.'}</p>
+          <details className="ci-disclosure"><summary>Catalog details</summary>
           <h4>API destinations</h4>
           <ul aria-label="API destinations">{destinations.map(server => <li key={server}><code>{server}</code></li>)}</ul>
           <p>Authentication: {authentication ? 'native operation security alternatives' : definition.auth.type}</p>
           {!authentication && definition.auth.type === 'unsupported' && <p>Unsupported authentication contract. The catalog is retained for review, not treated as unauthenticated execution.</p>}
           {definition.auth.token_url && <p>Token URL: <code>{definition.auth.token_url}</code></p>}
+          </details>
           {definition.coverage ? <p className="custom-integration-coverage">
             <strong>{proseDraft ? 'Prose inventory — exhaustiveness cannot be proven' : definition.coverage.complete ? 'Inventory enumeration complete' : 'Incomplete inventory coverage'}</strong>
             {' — '}{definition.coverage.source_count} sources; {definition.coverage.known_operations} known operations; {definition.coverage.unsupported_operations} unsupported operations.
@@ -777,9 +1010,9 @@ export default function CustomIntegrationsSettingsTab() {
             {coverage?.blocking_gaps?.length ? <ul aria-label="Blocking prose gaps">{coverage.blocking_gaps.map((gap, index) => <li key={index}><strong>{gap.kind}</strong>: {gap.message}{gap.source_ids.length ? ` — sources: ${gap.source_ids.join(', ')}` : ''}</li>)}</ul> : <p>No blocking gaps reported for this supplied scope; exhaustiveness remains unknown.</p>}
             {coverage?.grounded_catalog_digest && <p>Grounded catalog digest (public diagnostic only, not proof): <code>{coverage.grounded_catalog_digest}</code></p>}
           </section>}
-          <p>Inventory completeness is not execution coverage. Unsupported operations stay in the catalog; inspect diagnostics and source evidence before relying on coverage.</p>
+          <p className="ci-hint">A complete inventory is not a promise that every operation can run. Open an operation to inspect its requirements.</p>
           <h4>{definition.operations.length} documented operations</h4>
-          <p>Select only GET/POST operations you have verified cannot change remote state. The HTTP verb alone is not proof of read-only behavior. Leave changes and uncertain operations unchecked so they require approval.</p>
+          <p className="ci-hint">Operations require approval unless explicitly reviewed as non-mutating. You’ll choose a safe test request in step 4.</p>
           <label className="custom-integration-search">Search documented operations
             <input type="search" value={operationQuery} aria-describedby="custom-operation-count" onChange={event => { setOperationQuery(event.target.value); setOperationPage(0); }} />
           </label>
@@ -787,17 +1020,19 @@ export default function CustomIntegrationsSettingsTab() {
           <ul className="custom-integration-operations" aria-label="Documented operations">
             {visibleOperations.map((operation, index) => {
               const targets = operation.effective_servers === undefined ? baseDestinations : documentedServerUrls(operation.effective_servers);
-              const destinationLabel = destinations.length > 1 || !targets.length ? ` — ${targets.join(', ') || 'destination unresolved'}` : '';
+              const destinationLabel = !targets.length && boundCandidateEndpoint ? ` — candidate endpoint ${definition.endpoint_binding!.api_base_url}` : destinations.length > 1 || !targets.length ? ` — ${targets.join(', ') || 'destination unresolved'}` : '';
               const security = authentication?.operations.find(item => item.id === operation.id);
+              const evidencePreview = operationEvidencePreview(operation, definition.reference_evidence);
               return <li key={`${operation.id}:${page * PAGE_SIZE + index}`}>
-              <code>{operation.method} {operation.path}</code> — {operation.summary || operation.id}
+              <div className="ci-operation-heading"><code>{operation.method} {operation.path}</code><span>{operation.summary || operation.id}</span></div>
+              <p className="ci-operation-state">{operation.unsupported_reason ? 'Needs review' : reviewed.includes(operation.id) ? 'Reviewed read' : 'Approval required'}</p>
+              <details className="ci-operation-details"><summary>Operation details and source evidence</summary>
               {destinations.length > 1 && targets.length > 0 && <p>Documented destination: <code>{targets.join(', ')}</code></p>}
-              {!targets.length && <p>Documented destination unavailable; inspect operation diagnostics before reviewing access.</p>}
+              {!targets.length && <p>{boundCandidateEndpoint ? 'No execution server was declared in this operation; the saved native candidate endpoint supplies its destination.' : 'Documented destination unavailable; inspect operation diagnostics before reviewing access.'}</p>}
               {security && <label className="custom-integration-auth-choice">Documented authentication alternative
                 <select aria-label={`Authentication for ${operation.method} ${operation.path} (${operation.id})`} disabled={busy || generating} value={authSelections[operation.id] ?? ''} onChange={event => {
                   const selected = event.target.value;
-                  setAuthSelections(current => { const next = { ...current }; if (selected === '') delete next[operation.id]; else next[operation.id] = Number(selected); return next; });
-                  clearPendingCredentials(); setOauth(current => Object.fromEntries(Object.entries(current).map(([id, config]) => [id, { ...config, reviewed: false }]))); setDirty(true);
+                  changeAuthentication({ [operation.id]: selected === '' ? undefined : Number(selected) });
                 }}>
                   <option value="">Choose a documented security alternative</option>
                   {security.alternatives.map(alternative => <option key={alternative.index} value={alternative.index} disabled={!alternative.supported}>
@@ -806,7 +1041,7 @@ export default function CustomIntegrationsSettingsTab() {
                 </select>
               </label>}
               {['GET', 'POST'].includes(operation.method) && !operation.unsupported_reason ? <label className="ise-checkbox-label">
-                <input type="checkbox" disabled={busy || generating || (!authentication && definition.auth.type === 'unsupported') || !targets.length} checked={reviewed.includes(operation.id)} onChange={event => {
+                <input type="checkbox" disabled={busy || generating || (!authentication && definition.auth.type === 'unsupported') || (!targets.length && !boundCandidateEndpoint)} checked={reviewed.includes(operation.id)} onChange={event => {
                   const next = event.target.checked ? [...reviewed, operation.id] : reviewed.filter(id => id !== operation.id);
                   setReviewed(next);
                   setDefinition({ ...definition, test_operation: next.includes(definition.test_operation ?? '') ? definition.test_operation : null });
@@ -815,8 +1050,8 @@ export default function CustomIntegrationsSettingsTab() {
               </label> : null}
               <p>{operation.unsupported_reason ?? (!authentication && definition.auth.type === 'unsupported' ? 'Unsupported authentication — execution is unavailable.' : ['GET', 'POST'].includes(operation.method) && reviewed.includes(operation.id)
                 ? 'Reviewed non-mutating read — no change approval required.' : 'Approval required — review the exact request before execution.')}</p>
-              <details><summary>Operation details and source evidence</summary>
-                <pre aria-label="Operation contract and evidence">{JSON.stringify(operation, null, 2)}</pre>
+                {evidencePreview.missing && <p role="alert">Native reference citation is missing or malformed. Reopen the draft; reference slots are not primary evidence.</p>}
+                <pre aria-label="Operation contract and evidence">{JSON.stringify(evidencePreview.operation, null, 2)}</pre>
               </details>
             </li>;
             })}
@@ -829,12 +1064,74 @@ export default function CustomIntegrationsSettingsTab() {
           <h4>Sources</h4>
           {definition.sources.length ? <ul>{definition.sources.map((source, index) => <li key={index}>{source}</li>)}</ul> : <p>No source supplied; coverage needs review.</p>}
           {definition.warnings.length > 0 && <><h4>Warnings</h4><ul>{definition.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></>}
-          <details><summary>Generated definition</summary><pre>{JSON.stringify(previewDefinition, null, 2)}</pre></details>
-        </section>
-        <section className="ise-section" aria-label="Draft connection settings">
-          <h3>Connection & credentials</h3>
+          <details className="ci-disclosure"><summary>Generated definition</summary><pre>{JSON.stringify(previewDefinition, null, 2)}</pre></details>
+          <div className="ci-step-actions">
+            <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(1)}>Back</button>
+            <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => void save()}>Save draft</button>
+            <button type="button" className="ise-btn-primary" data-wizard-navigation onClick={() => navigate(3)}>Continue to connection</button>
+          </div>
+      </>}
+      </section>
+      {definition && <>
+        <section hidden={step !== 3} className="ise-section ci-step-panel" aria-label="Draft connection settings">
+          <h3 data-step-title="3" tabIndex={-1}>Connect your API</h3>
+          <p className="ci-step-intro">Confirm the API address, review an initial read, and enter the required credentials. No request is sent until Test.</p>
+          {!authenticationStale && !endpointNeedsConfirmation && connectionRequirements.length > 0 && <section className="ci-feedback ci-feedback-warning" aria-label="Connection requirements" id="custom-connection-requirements" aria-live="polite"><div><strong>Required before saving</strong><ul>{connectionRequirements.map(requirement => <li key={requirement}>{requirement}</li>)}</ul></div></section>}
+          {showEndpoint && <details className="ci-disclosure ci-endpoint-disclosure" open={endpointNeedsConfirmation}><summary>{endpointNeedsConfirmation ? 'Confirm your API address' : definition.endpoint_binding?.api_base_url ? `API address: ${definition.endpoint_binding.api_base_url}` : 'API address and server options'}</summary><fieldset className="custom-integration-fields ci-endpoint" aria-label="API endpoint binding" disabled={busy || generating}>
+            <legend>1. Confirm the API address</legend>
+            <p>Your instance address plus the documented API prefix—not the documentation URL.</p>
+            <label><span className="ci-field-label">API server scope<span className="ci-required" aria-hidden="true">Required</span></span><select aria-label="API server scope" required value={endpoint.scope} onChange={event => {
+              setEndpoint(current => ({ ...current, scope: event.target.value, httpAcknowledged: false, edited: true })); clearPendingCredentials();
+            }}>
+              <option value="">Choose a documented server group</option>
+              {endpointOptions.map((option, index) => <option key={option.scope} value={option.scope}>{documentedServerUrls(option.documented_servers).join(' or ') || `Server group ${index + 1}`} — {option.operation_count} operations</option>)}
+            </select></label>
+            {!endpointOptions.length && <p>Save the draft first to load its documented server groups.</p>}
+            <label><span className="ci-field-label">API base URL (including documented prefix)<span className="ci-required" aria-hidden="true">Required</span></span><input type="url" aria-label="API base URL (including documented prefix)" required placeholder="https://your-instance.example/api/v1" value={endpoint.url} onChange={event => {
+              setEndpoint(current => ({ ...current, url: event.target.value, httpAcknowledged: false, edited: true })); clearPendingCredentials();
+            }} /></label>
+            {endpointIsHttp && <div className="ci-feedback ci-feedback-warning"><p id="custom-endpoint-http-warning">HTTP sends credentials and API payloads without encryption. Use HTTPS whenever possible; acknowledge this exposure only for the exact candidate URL and scope you selected.</p>
+              <label className="ise-checkbox-label"><input type="checkbox" required aria-describedby="custom-endpoint-http-warning" checked={endpoint.httpAcknowledged} onChange={event => setEndpoint(current => ({ ...current, httpAcknowledged: event.target.checked, edited: true }))} />I understand HTTP exposes credentials and API payloads without encryption for this URL and scope</label></div>}
+            <details className="ci-disclosure"><summary>Endpoint details</summary>
+              <p aria-label="Candidate actual API origins">Candidate actual API origins (native saved state): {authentication?.api_origins.join(', ') || 'Not yet reported by native configuration.'}</p>
+              <p aria-label="Installed API endpoint">Installed API endpoint: {record?.active?.endpoint_binding?.api_base_url ?? 'Not separately reported for the installed version; documented servers are not assumed to be actual origins.'}</p>
+              <ul aria-label="Documented endpoint candidates">{endpointOptions.map(option => <li key={option.scope}><strong>{option.scope}</strong> — {option.operation_count} operations<pre>{JSON.stringify(option.documented_servers, null, 2)}</pre></li>)}</ul>
+            </details>
+            {authentication?.endpoint_binding_error && <p className="ci-hint" role="alert">{authentication.endpoint_binding_error}</p>}
+            {endpoint.edited && <p className="ci-hint">Save this endpoint before configuring credentials, testing or activating the candidate.</p>}
+            <small>No connection test is sent. The installed endpoint stays unchanged.</small>
+          </fieldset></details>}
+          {authenticationStale && <p className="ci-hint">Save this draft first to load its native connection choices. No credentials will be configured by that save.</p>}
+          <div hidden={authenticationStale || endpointNeedsConfirmation}>
+          <h4>{showEndpoint ? '2. Add connection settings' : 'Connection settings'}</h4>
+          <fieldset className="custom-integration-fields ci-initial-read" aria-label="Initial read review" disabled={busy || generating}>
+            <legend>Initial read permission <span className="ci-required" aria-hidden="true">Required</span></legend>
+            <p id="custom-initial-read-description" className="ci-hint">Before the connection can be saved, choose one supported request and confirm that it cannot change remote state. No request is sent here.</p>
+            <label>Initial safe read<select aria-label="Initial safe read" required aria-describedby="custom-initial-read-description" value={definition.test_operation ?? ''} onChange={event => {
+              setDefinition({ ...definition, test_operation: event.target.value || null }); setDirty(true);
+            }}>
+              <option value="">Choose an initial read to review</option>
+              {testCandidates.map(operation => <option key={operation.id} value={operation.id}>{operation.method} {operation.path}</option>)}
+            </select></label>
+            {!testCandidates.length && <p>No supported argument-free read is available. Check the API endpoint and operation diagnostics in Review before saving a connection.</p>}
+            {testCandidate && <><code>{testCandidate.method} {testCandidate.path}</code><label className="ise-checkbox-label"><input type="checkbox" required aria-describedby="custom-initial-read-description" checked={reviewed.includes(testCandidate.id)} onChange={event => {
+              setReviewed(current => event.target.checked ? [...new Set([...current, testCandidate.id])] : current.filter(id => id !== testCandidate.id)); setDirty(true);
+            }} />I reviewed this initial request as non-mutating</label></>}
+          </fieldset>
+          {authenticationMethods.size > 0 && <div className="custom-integration-fields">
+            <label><span className="ci-field-label">Authentication method{missingAuthentication > 0 && <span className="ci-required" aria-hidden="true">Required</span>}</span><select aria-label="Authentication method" required={missingAuthentication > 0} value={commonAuthentication} disabled={busy || generating} onChange={event => {
+              const method = authenticationMethods.get(event.target.value);
+              if (method) changeAuthentication(method.selections);
+            }}>
+              <option value="">{missingAuthentication ? 'Choose a documented method' : 'Mixed per-operation authentication'}</option>
+              {[...authenticationMethods].map(([key, method]) => <option key={key} value={key}>{method.label} — {Object.keys(method.selections).length} operations</option>)}
+            </select></label>
+            <small>Applies only where that exact method is documented. Individual overrides are in Review → Operation details and source evidence.</small>
+            {missingAuthentication > 0 && <p className="ci-hint">{missingAuthentication} operations still need an authentication choice before the connection can be saved.</p>}
+          </div>}
           {credentialNotice && <p>{credentialNotice}</p>}
-          <p>For authenticated schemes, create and unlock an envelope in the Vault view. Public/None needs no credentials. Blank individual fields preserve only compatible stored values; authentication, origin, envelope or fixed-setting changes can require full re-entry. Saving draft connection/security changes does not replace the installed connection. Test the draft and explicitly activate it. Clearing credentials, vault locking, rotation, or disabling can still revoke execution.</p>
+          <p className="ci-hint">Selecting a vault chooses encrypted storage, not the API credentials. Enter fields marked Required; compatible stored values can stay blank.</p>
+          <details className="ci-disclosure"><summary>How connection changes work</summary><p>For authenticated schemes, create and unlock an envelope in the Vault view. Public/None needs no credentials. Blank individual fields preserve only compatible stored values; authentication, origin, envelope or fixed-setting changes can require full re-entry. Saving draft connection/security changes does not replace the installed connection. Test the draft and explicitly activate it. Clearing credentials, vault locking, rotation, or disabling can still revoke execution.</p></details>
           {authentication && <div>
             <p>Native credential status: {authentication.configured ? 'configured' : 'not configured'}. Connection test: {record?.tested ? 'passed for the saved configuration' : 'required before activation'}.</p>
             <p>API origins: {authentication.api_origins.join(', ') || 'No executable origin known.'}</p>
@@ -842,15 +1139,9 @@ export default function CustomIntegrationsSettingsTab() {
             {authentication.requires_reentry && <p>Credential re-entry required: {authentication.reentry_reason || 'The authentication or destination context changed.'}</p>}
             {authentication.schemes.some(scheme => !scheme.supported) && <ul aria-label="Unsupported authentication schemes">{authentication.schemes.filter(scheme => !scheme.supported).map(scheme => <li key={scheme.id}>{scheme.id}: {scheme.reason || 'Unsupported authentication; no anonymous fallback.'}</li>)}</ul>}
           </div>}
-          <p>Connection tests send no per-call arguments. Only native-verified fixed scalar header/query settings may come from saved configuration. Unmanaged parameters or required request bodies cannot be connection tests, even when reviewed as non-mutating.</p>
+          <details className="ci-disclosure"><summary>Connection test requirements</summary><p>Connection tests send no per-call arguments. Only native-verified fixed scalar header/query settings may come from saved configuration. Unmanaged parameters or required request bodies cannot be connection tests, even when reviewed as non-mutating.</p></details>
           <fieldset className="custom-integration-fields" disabled={busy || generating}>
-            <label>Connection test operation<select aria-label="Connection test operation" value={testOperation ?? ''} onChange={event => {
-              setDefinition({ ...definition, test_operation: event.target.value || null }); setDirty(true);
-            }}>
-              <option value="">Select a reviewed read</option>
-              {testOperations.map(operation => <option key={operation.id} value={operation.id}>{operation.method} {operation.path}</option>)}
-            </select></label>
-            <label>Vault envelope<select aria-label="Vault envelope" value={envelopeId} onChange={event => {
+            <label><span className="ci-field-label">Vault envelope{vaultRequired && <span className="ci-required" aria-hidden="true">Required</span>}</span><select aria-label="Vault envelope" required={vaultRequired} value={envelopeId} onChange={event => {
               if (event.target.value === envelopeId) return;
               setEnvelopeId(event.target.value); invalidatePendingRealmCredentials();
             }}>
@@ -865,7 +1156,7 @@ export default function CustomIntegrationsSettingsTab() {
                 invalidatePendingRealmCredentials();
               };
               return <div key={key}>
-                <label>{field.label}
+                <label><span className="ci-field-label">{field.label}{field.required && <span className="ci-required" aria-hidden="true">Required</span>}</span>
                   {field.enum ? <select aria-label={field.label} required={field.required} value={field.enum.findIndex(value => Object.is(value, values[key])) < 0 ? '' : String(field.enum.findIndex(value => Object.is(value, values[key])))} onChange={event => change(event.target.value === '' ? undefined : field.enum![Number(event.target.value)])}>
                     <option value="">Select a documented value</option>
                     {field.enum.map((value, index) => <option key={index} value={index}>{String(value)}</option>)}
@@ -881,8 +1172,8 @@ export default function CustomIntegrationsSettingsTab() {
             })}
             {authenticationStale ? <p>Save this imported draft to review its native authentication choices before entering credentials.</p>
               : authentication ? selectedSchemes.map(scheme => <fieldset key={scheme.id} className="custom-integration-fields" aria-label={`Credentials for ${scheme.id}`} disabled={!scheme.supported}>
-                <legend>{scheme.id} — {scheme.type}</legend>
-                {scheme.location && scheme.name && <p>Native binding: {scheme.location} {scheme.name}</p>}
+                <legend>{{ basic: 'Basic credentials', api_key: 'API key', bearer: 'Bearer token', oauth2: 'OAuth credentials', unsupported: 'Unsupported authentication' }[scheme.type]}</legend>
+                {scheme.location && scheme.name && <p className="ci-hint">Sent in {scheme.location}: <code>{scheme.name}</code></p>}
                 <p>{scheme.configured ? 'Stored credentials configured; values are never returned.' : 'Credentials not configured.'}</p>
                 {!scheme.supported && <p>{scheme.reason || 'Unsupported authentication scheme.'}</p>}
                 {scheme.oauth && oauth[scheme.id] && <>
@@ -899,8 +1190,8 @@ export default function CustomIntegrationsSettingsTab() {
                   </label>)}
                   <label className="ise-checkbox-label"><input type="checkbox" checked={oauth[scheme.id].reviewed} onChange={event => { const reviewed = event.target.checked; setOauth(current => ({ ...current, [scheme.id]: { ...current[scheme.id], reviewed } })); setDirty(true); }} />I reviewed the token URL, origin, scopes and client authentication</label>
                 </>}
-                {scheme.fields.map(field => <label key={field.name}>{field.label}
-                  <input type="password" autoComplete="off" value={schemeCredentials[scheme.id]?.[field.name] ?? ''} placeholder="Blank preserves a compatible stored field" onChange={event => {
+                {scheme.fields.map(field => <label key={field.name}><span className="ci-field-label">{field.label}{credentialEntryRequired(scheme.configured) && <span className="ci-required" aria-hidden="true">Required</span>}</span>
+                  <input type="password" aria-label={field.label} required={credentialEntryRequired(scheme.configured)} autoComplete="off" value={schemeCredentials[scheme.id]?.[field.name] ?? ''} placeholder={credentialEntryRequired(scheme.configured) ? `Enter ${field.label}` : 'Blank preserves a compatible stored field'} onChange={event => {
                     const value = event.target.value;
                     setSchemeCredentials(current => ({ ...current, [scheme.id]: { ...current[scheme.id], [field.name]: value } })); setDirty(true);
                   }} />
@@ -909,7 +1200,7 @@ export default function CustomIntegrationsSettingsTab() {
                 : [...(authFields[definition.auth.type] ?? []), ...definition.fields.filter(field => field.secret).map(field => [field.key, field.label])].map(([key, label]) => <label key={key}>{label}
                   <input type="password" autoComplete="off" value={credentials[key] ?? ''} onChange={event => { setCredentials({ ...credentials, [key]: event.target.value }); setDirty(true); }} />
                 </label>)}
-            {authentication && <fieldset className="custom-integration-fields" aria-label="Trusted server certificates">
+            {authentication && <details className="ci-disclosure"><summary>Custom server certificates</summary><fieldset className="custom-integration-fields" aria-label="Trusted server certificates">
               <legend>Trusted server certificate / CA bundle</legend>
               <p>Optional public server certificates or CA bundle in PEM: 256 KiB and at most 8 certificates per origin. This adds server trust only, never a client identity or mTLS; private keys are rejected. Trust applies only to the exact selected origin, not other API or token origins. Native TLS still validates the server chain, hostname and usage; system trust remains enabled.</p>
               <label>Certificate trust origin<select value={caOrigin} onChange={event => setCaOrigin(event.target.value)}>
@@ -927,7 +1218,7 @@ export default function CustomIntegrationsSettingsTab() {
                 <span>{change.origin} — {change.clear ? 'removal pending; save to apply' : `${change.name} (${change.bytes} bytes), pending save`}</span>{' '}
                 <button type="button" className="ise-btn-secondary" onClick={() => setCaChanges(current => { const next = { ...current }; delete next[change.origin]; return next; })}>Discard trust change for {change.origin}</button>
               </li>)}</ul>}
-            </fieldset>}
+            </fieldset></details>}
           </fieldset>
           {record?.authentication && (record.authentication.requires_reentry || record.authentication.schemes.some(scheme => scheme.configured)) && (confirmClear
             ? <fieldset className="custom-integration-fields" aria-label="Confirm credential removal" disabled={busy}>
@@ -938,14 +1229,67 @@ export default function CustomIntegrationsSettingsTab() {
               </div>
             </fieldset>
             : <button type="button" className="ise-btn-secondary" disabled={busy || generating} onClick={() => setConfirmClear(true)}>Clear stored credentials…</button>)}
+          </div>
+          <div className="ci-step-actions">
+            <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(2)}>Back</button>
+            {endpointNeedsConfirmation ? <button type="button" className="ise-btn-primary" disabled={busy || generating || !endpointOption || !endpointValid || (endpointIsHttp && !endpoint.httpAcknowledged)} onClick={() => void saveEndpoint()}>Save API endpoint</button> : <>
+              <button type="button" className={dirty || !record?.configured ? 'ise-btn-primary' : 'ise-btn-secondary'} disabled={busy || generating || Boolean(record && !authenticationStale && (endpoint.edited || endpointUnavailable || connectionRequirements.length > 0))} aria-describedby={record && !authenticationStale && connectionRequirements.length ? 'custom-connection-requirements' : undefined} onClick={() => void save()}>{authenticationStale || !record ? 'Save draft' : 'Save connection'}</button>
+              <button type="button" className="ise-btn-primary" data-wizard-navigation disabled={!record?.configured || dirty || authenticationUnavailable || endpoint.edited || endpointUnavailable} onClick={() => navigate(4)}>Continue to test</button>
+            </>}
+          </div>
+        </section>
+        <section hidden={step !== 4} className="ise-section ci-step-panel" aria-label="Connection test">
+          <h3 data-step-title="4" tabIndex={-1}>Test a safe request</h3>
+          <p className="ci-step-intro">Choose one operation, confirm that it cannot change remote state, then test your saved connection.</p>
+          {testFeedback && <ConnectionTestOutcome result={testFeedback} current={testFeedbackCurrent} active={step === 4} />}
+          {(!record?.configured || authenticationUnavailable || endpointUnavailable) && <p className="ci-feedback">Save the API endpoint and connection settings in Connect before testing. <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(3)}>Go to Connect</button></p>}
+          <fieldset className="custom-integration-fields" disabled={busy || generating}>
+            <label><span className="ci-field-label">Connection test operation<span className="ci-required" aria-hidden="true">Required</span></span><select aria-label="Connection test operation" required value={definition.test_operation ?? ''} onChange={event => {
+              setDefinition({ ...definition, test_operation: event.target.value || null }); setDirty(true);
+            }}>
+              <option value="">Choose an operation to review</option>
+              {testCandidates.map(operation => <option key={operation.id} value={operation.id}>{operation.method} {operation.path}</option>)}
+            </select></label>
+            {!testCandidates.length && <p>No argument-free, supported read is available yet. Review the catalog and connection details; unsupported or file-only APIs cannot be connection tests.</p>}
+            {testCandidate && <div className="ci-test-request"><code>{testCandidate.method} {testCandidate.path}</code><p>{testCandidate.summary || 'Review the documented behavior before allowing this request.'}</p>
+              <label className="ise-checkbox-label"><input type="checkbox" required checked={reviewed.includes(testCandidate.id)} onChange={event => {
+                setReviewed(current => event.target.checked ? [...new Set([...current, testCandidate.id])] : current.filter(id => id !== testCandidate.id)); setDirty(true);
+              }} />I reviewed {testCandidate.method} {testCandidate.path} as non-mutating</label>
+              <small>A GET or POST verb alone does not prove that an operation is safe.</small>
+            </div>}
+          </fieldset>
+          {proseDraft && <section aria-label="Prose inventory review">
+            <p>Prose exhaustiveness cannot be proven. Review all operations found in the supplied scope, including unsupported contracts and source gaps. This acknowledgement grants no write permission and never bypasses exact native change approvals.</p>
+            {!proseReady && <p>Native grounding is missing, stale, or has unresolved extraction, structured-source, authentication or contract gaps. Supply missing nonsecret details and regenerate before reviewing this inventory.</p>}
+            <label className="ise-checkbox-label"><input type="checkbox" checked={Boolean(proseAcknowledged)} disabled={busy || generating || !proseReady} onChange={event => {
+              setProseReview({ scope: proseScope, checked: event.target.checked, changed: true }); setDirty(true);
+            }} />I reviewed the supplied prose inventory and understand that exhaustiveness cannot be proven</label>
+            {proseAcknowledged && (!savedProseAcknowledgement || proseAckChanged) && <p>Save this review, then run a fresh safe connection test for this exact revision before activation.</p>}
+          </section>}
+          {testBlockReason && <p id="custom-test-requirements" className="ci-save-reason" aria-live="polite">{testBlockReason}</p>}
+          <div className="ci-step-actions">
+            <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(3)}>Back</button>
+            <button type="button" className={dirty ? 'ise-btn-primary' : 'ise-btn-secondary'} disabled={busy || generating || !testOperation || endpointUnavailable || endpoint.edited} onClick={() => void save()}>Save test selection</button>
+            <button className={dirty || testFeedbackCurrent ? 'ise-btn-secondary' : 'ise-btn-primary'} aria-describedby={testBlockReason ? 'custom-test-requirements' : undefined} disabled={busy || generating || dirty || !record?.configured || !testOperation || authenticationUnavailable || endpoint.edited || endpointUnavailable} onClick={() => void test()}>Test connection</button>
+            {record?.tested && record.test_receipt && <button type="button" className="ise-btn-primary" data-wizard-navigation disabled={busy || generating || dirty || !testOperation || authenticationUnavailable || endpoint.edited || endpointUnavailable} onClick={() => navigate(5)}>Continue to Activate</button>}
+          </div>
+          <p className="ci-hint">A successful connection test verifies that operation only—not every API in the inventory.</p>
+        </section>
+        <section hidden={step !== 5} className="ise-section ci-step-panel" aria-label="Activation and installed version">
+          <h3 data-step-title="5" tabIndex={-1}>{alreadyInstalled ? 'Your integration is installed' : 'Activate your agent'}</h3>
+          <p className="ci-step-intro">{alreadyInstalled ? 'Manage the installed version or return to Describe to prepare a separate draft.' : 'Activation makes this tested version available in the agent picker. Review replacement changes before continuing.'}</p>
+          {!record?.tested && !alreadyInstalled && <p className="ci-feedback">Pass a fresh connection test before activation. <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(4)}>Go to Test</button></p>}
           {record && <>
             <label className="ise-checkbox-label">
               <input type="checkbox" checked={record.architect_enabled ?? false} disabled={busy || generating || !record.enabled || !record.active}
                 onChange={event => void setArchitectEnabled(event.target.checked)} />Use in Network Architect
             </label>
-            <p>Network Architect’s strict catalog lane combines opted-in custom native integrations—all supported operations, with exact approval for changes—with vetted built-in inventory reads only.</p>
-            <p>Legacy Python, SSH, MCP, proxy, query, and shell tools are blocked in this lane. Built-in standalone agents and built-in-only Network Architect runs are unchanged.</p>
-            <p>Activate the integration before opting in. Turning this off leaves the standalone agent active.</p>
+            <p className="ci-hint">Optional after activation. Turning this off keeps the standalone agent available.</p>
+            <details className="ci-disclosure"><summary>Network Architect permissions</summary>
+              <p>Network Architect’s strict catalog lane combines opted-in custom native integrations—all supported operations, with exact approval for changes—with vetted built-in inventory reads only.</p>
+              <p>Legacy Python, SSH, MCP, proxy, query, and shell tools are blocked in this lane. Built-in standalone agents and built-in-only Network Architect runs are unchanged.</p>
+              <p>Activate the integration before opting in. Turning this off leaves the standalone agent active.</p>
+            </details>
           </>}
           {record?.active && !alreadyInstalled && <fieldset className="custom-integration-fields" aria-label="Replacement review" disabled={busy || generating}>
             <legend>Review replacement</legend>
@@ -963,18 +1307,9 @@ export default function CustomIntegrationsSettingsTab() {
             <label className="ise-checkbox-label"><input type="checkbox" checked={replacementAccepted} disabled={dirty || !record.tested || !record.test_receipt || !record.replacement_review}
               onChange={event => setReplacementAcceptedKey(event.target.checked ? replacementReviewKey : null)} />I reviewed this replacement and its newly exposed authority</label>
           </fieldset>}
-          {proseDraft && <section aria-label="Prose inventory review">
-            <p>Prose exhaustiveness cannot be proven. Review all operations found in the supplied scope, including unsupported contracts and source gaps. This acknowledgement grants no write permission and never bypasses exact native change approvals.</p>
-            {!proseReady && <p>Native grounding is missing, stale, or has unresolved extraction, structured-source, authentication or contract gaps. Supply missing nonsecret details and regenerate before reviewing this inventory.</p>}
-            <label className="ise-checkbox-label"><input type="checkbox" checked={Boolean(proseAcknowledged)} disabled={busy || generating || !proseReady} onChange={event => {
-              setProseReview({ scope: proseScope, checked: event.target.checked, changed: true }); setDirty(true);
-            }} />I reviewed the supplied prose inventory and understand that exhaustiveness cannot be proven</label>
-            {proseAcknowledged && (!savedProseAcknowledgement || proseAckChanged) && <p>Save this review, then run a fresh safe connection test for this exact revision before activation.</p>}
-          </section>}
-          <div className="ise-actions">
-            <button className="ise-btn-secondary" disabled={busy || generating} onClick={() => void save()}>Save draft</button>
-            <button className="ise-btn-secondary" disabled={busy || generating || dirty || !record?.configured || !testOperation || authenticationUnavailable} onClick={() => void test()}>Test connection</button>
-            <button className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || !record.test_receipt || alreadyInstalled || Boolean(record.active && !replacementAccepted) || !testOperation || authenticationUnavailable || !coverageAllowsActivation} onClick={() => void activate()}>{record?.active ? 'Activate replacement' : 'Activate'}</button>
+          <div className="ise-actions ci-step-actions">
+            <button type="button" className="ise-btn-secondary" data-wizard-navigation onClick={() => navigate(4)}>Back</button>
+            <button hidden={alreadyInstalled} className="ise-btn-primary" disabled={busy || generating || dirty || !record?.tested || !record.test_receipt || alreadyInstalled || Boolean(record.active && !replacementAccepted) || !testOperation || authenticationUnavailable || !coverageAllowsActivation || endpoint.edited || endpointUnavailable} onClick={() => void activate()}>{record?.active ? 'Activate replacement' : 'Activate'}</button>
             {record?.active && !record.enabled && <button className="ise-btn-secondary" disabled={busy || Boolean(record.active_recovery)} title={record.active_recovery ?? undefined} onClick={() => void setInstalledEnabled(true)}>Enable installed version</button>}
             {record?.active_recovery && <p>Installed-version recovery is required. Configure, test, review and activate the exact replacement before enabling it; the native recovery message above explains why.</p>}
             {record?.enabled && <button className="ise-btn-secondary" disabled={busy} onClick={() => void setInstalledEnabled(false)}>Disable integration</button>}

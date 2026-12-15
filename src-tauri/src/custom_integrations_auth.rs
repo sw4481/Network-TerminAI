@@ -60,22 +60,7 @@ fn origin_text(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
 fn server(definition: &Value, op: &Value) -> Result<url::Url, String> {
-    let raw = if let Some(servers) = op.get("effective_servers") {
-        let entries = servers
-            .as_array()
-            .filter(|a| a.len() == 1)
-            .ok_or("Select one explicit operation server")?;
-        entries[0]["url"]
-            .as_str()
-            .ok_or("Missing operation server")?
-    } else {
-        let entries = definition["servers"]
-            .as_array()
-            .filter(|a| a.len() == 1)
-            .ok_or("Select one explicit API server")?;
-        entries[0].as_str().ok_or("Missing API server")?
-    };
-    base_url(raw)
+    endpoint::server(definition, op)
 }
 fn scope_values(value: &Value) -> Result<Vec<String>, String> {
     value
@@ -965,7 +950,10 @@ pub(super) fn origins(definition: &Value) -> BTreeSet<String> {
     result
 }
 pub(super) fn ca_origins(definition: &Value) -> BTreeSet<String> {
-    let mut result = origins(definition);
+    let mut result = origins(definition)
+        .into_iter()
+        .filter(|origin| origin.starts_with("https://"))
+        .collect::<BTreeSet<_>>();
     for op in definition["operations"].as_array().into_iter().flatten() {
         for choice in choices(definition, op) {
             if let Some(Kind::OAuth { token_url, .. }) = choice.kind {

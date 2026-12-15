@@ -5,6 +5,7 @@ import type { CustomIntegrationDefinition, CustomIntegrationRecord, CustomIntegr
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep, integrationDetails } from './customIntegrationTestNavigation';
 
 const definition: CustomIntegrationDefinition = {
   name: 'Authentication API', description: 'Native-owned authentication catalog', instructions: '', servers: ['https://api.example.test'],
@@ -34,6 +35,7 @@ async function open() {
   const view = render(<CustomIntegrationsSettingsTab />);
   await screen.findByRole('option', { name: 'Authentication API — active' });
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'auth');
+  await integrationStep('Connect');
   return view;
 }
 beforeEach(() => { current = makeRecord(); invoke.mockReset(); invoke.mockImplementation(baseInvoke); });
@@ -49,16 +51,19 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     const group = screen.getByRole('group', { name: `Credentials for ${scheme.id}` });
     const input = within(group).getByLabelText(scheme.label);
     expect(input).toHaveAttribute('type', 'password'); expect(input).toHaveValue('');
-    if (scheme.location) expect(group).toHaveTextContent(`${scheme.location} ${scheme.name}`);
+    if (scheme.location) expect(group).toHaveTextContent(`Sent in ${scheme.location}: ${scheme.name}`);
     expect(group).toHaveTextContent(/Stored credentials configured/);
     await userEvent.type(input, 'RAW-AUTH-SECRET');
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
     expect(configured.credentials).toEqual({ schemes: { [scheme.id]: { [scheme.field]: 'RAW-AUTH-SECRET' } } });
     expect(configured.values.auth).toEqual({ selections: { health: 0 }, oauth: {} });
     expect(JSON.stringify(configured.values)).not.toContain('RAW-AUTH-SECRET');
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
+    await integrationStep('Connect');
   });
   it('requires an explicit supported native OR choice, keeps AND diagnostics visible and supports deliberate public None without a vault', async () => {
     const header = { id: 'HeaderKey', type: 'api_key' as const, supported: true, configured: false, reason: null, fields: [{ name: 'api_key', label: 'API key' }], name: 'X-Api-Key', location: 'header' as const };
@@ -70,20 +75,31 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
         { index: 2, scheme_ids: [], scopes: {}, supported: true, reason: null },
       ] }] } };
     await open();
+    await integrationStep('Review');
+    await integrationDetails('Operation details and source evidence');
     const choice = screen.getByRole('combobox', { name: 'Authentication for GET /health (health)' });
     expect(choice).toHaveValue('');
     expect(screen.getByRole('option', { name: /Authentication AND combinations are unsupported/ })).toBeDisabled();
     expect(screen.queryByRole('group', { name: 'Credentials for HeaderKey' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Choose.*authentication alternative/i);
+    await integrationStep('Connect');
+    const requirements = screen.getByRole('region', { name: 'Connection requirements' });
+    expect(requirements).toBeVisible();
+    expect(requirements).toHaveTextContent(/Choose a documented authentication method/);
+    const save = screen.getByRole('button', { name: /^Save (?:connection|draft)$/ });
+    expect(save).toBeDisabled();
+    await userEvent.click(save);
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
+    await integrationStep('Review');
     await userEvent.selectOptions(choice, '2');
     invoke.mockImplementation((command, args) => command === 'custom_integrations_configure'
       ? Promise.resolve({ ...current, values: args.values, configured: true, tested: false, enabled: false, architect_enabled: false, revision: 2,
         authentication: { ...current.authentication!, configured: true, operations: [{ ...current.authentication!.operations[0], selection: 2 }] } }) : baseInvoke(command, args));
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_configure', { id: 'auth', values: { reviewed_reads: ['health'], auth: { selections: { health: 2 }, oauth: {} } }, credentials: { schemes: {} } });
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
+    await integrationStep('Connect');
     expect(screen.queryByRole('group', { name: 'Credentials for HeaderKey' })).not.toBeInTheDocument();
   });
   it('reviews native OAuth URLs, client authentication and scopes without freeform token origins or secret metadata', async () => {
@@ -101,11 +117,13 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     await userEvent.click(within(group).getByRole('checkbox', { name: 'Scope inventory:read' }));
     await userEvent.type(within(group).getByLabelText('Client ID'), 'PRIVATE-CLIENT-ID');
     await userEvent.type(within(group).getByLabelText('Client secret'), 'PRIVATE-CLIENT-SECRET');
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Review.*OAuth token URL/i);
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
     await userEvent.click(within(group).getByRole('checkbox', { name: 'I reviewed the token URL, origin, scopes and client authentication' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
     expect(configured.values.auth.oauth).toEqual({ OAuthClient: { token_url: 'https://regional-login.example.test/token', client_auth: 'form', scopes: ['inventory:read'], reviewed: true } });
     expect(configured.credentials).toEqual({ schemes: { OAuthClient: { client_id: 'PRIVATE-CLIENT-ID', client_secret: 'PRIVATE-CLIENT-SECRET' } } });
@@ -114,11 +132,13 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
   });
   it('preserves untouched individual fields by omission and sends only the explicit nonblank replacement', async () => {
     await open();
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(invoke.mock.calls.filter(([command]) => command === 'custom_integrations_configure').at(-1)![1].credentials).toEqual({ schemes: {} });
     const group = screen.getByRole('group', { name: 'Credentials for basic' });
     await userEvent.type(within(group).getByLabelText('Username'), 'replacement-user');
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(invoke.mock.calls.filter(([command]) => command === 'custom_integrations_configure').at(-1)![1].credentials).toEqual({ schemes: { basic: { username: 'replacement-user' } } });
     expect(within(group).getByLabelText('Password')).toHaveValue('');
   });
@@ -140,8 +160,12 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
       authentication: { ...current.authentication!, configured: false, schemes: [{ ...basic, configured: false }] } }));
     expect(await screen.findByText(/Stored credentials cleared;/)).toBeInTheDocument();
     expect(screen.getByText(/Native credential status: not configured/)).toBeInTheDocument();
+    await integrationStep('Activate');
     expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).not.toBeChecked();
+    await integrationStep('Connect');
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Connect');
     expect(screen.queryByRole('group', { name: 'Confirm credential removal' })).not.toBeInTheDocument();
   });
   it('keeps confirmed credential status and recovery controls when locked-vault removal fails', async () => {
@@ -181,12 +205,15 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     expect(await screen.findByText(/public-root.pem/)).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(pem);
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
     expect(configured.values.tls).toEqual([{ origin: 'https://api.example.test', ca_pem: pem }]);
     expect(configured.values.tls.some((entry: { origin: string }) => entry.origin === 'https://login.example.test')).toBe(false);
     expect(screen.getByText('https://api.example.test — trusted server certificates configured.')).toBeInTheDocument();
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
+    await integrationStep('Connect');
   });
   it('keeps pending certificate material out of the AI request and source definition', async () => {
     const pem = '-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n';
@@ -194,6 +221,7 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     await userEvent.upload(screen.getByLabelText('Trusted server certificate / CA bundle file'), new File([pem], 'private-connection-root.pem', { type: 'application/x-pem-file' }));
     await screen.findByText(/private-connection-root.pem/);
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? new Promise(() => {}) : baseInvoke(command));
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve the public description' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     const args = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];
@@ -210,7 +238,8 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     await userEvent.click(screen.getByRole('button', { name: 'Remove trust for https://old.example.test' }));
     expect(screen.getByText('https://old.example.test — trusted server certificates configured.')).toBeInTheDocument();
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1].values.tls).toEqual([{ origin: 'https://old.example.test', clear: true }]);
     expect(screen.getByText('https://old.example.test — trusted server certificates configured.')).toBeInTheDocument();
     await act(async () => acknowledge({ ...current, tested: false, enabled: false, architect_enabled: false, revision: 2, authentication: { ...current.authentication!, tls: [] } }));
@@ -225,16 +254,33 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
       ? Promise.reject(new Error('Full credential re-entry required for the changed authentication context.')) : baseInvoke(command, args));
     await open();
     expect(screen.getByText(/Credential re-entry required: Destination origin changed/)).toBeInTheDocument();
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Connect');
     await userEvent.type(within(screen.getByRole('group', { name: 'Credentials for basic' })).getByLabelText('Password'), 'OLD-PRIVATE-PASSWORD');
+    await integrationStep('Review');
+    await integrationDetails('Operation details and source evidence');
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Authentication for GET /health (health)' }), '1');
-    expect(screen.getByLabelText('Bearer token')).toHaveValue('');
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    const bearer = screen.getByLabelText('Bearer token');
+    expect(bearer).toHaveValue('');
+    expect(bearer).toBeRequired();
+    expect(screen.getByRole('region', { name: 'Connection requirements' })).toHaveTextContent('Enter Bearer token.');
+    const save = screen.getByRole('button', { name: /^Save (?:connection|draft)$/ });
+    expect(save).toBeDisabled();
+    await userEvent.click(save);
+    expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
+    expect(JSON.stringify(invoke.mock.calls)).not.toContain('OLD-PRIVATE-PASSWORD');
+    await userEvent.type(bearer, 'NEW-SYNTHETIC-BEARER');
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
     expect(await screen.findByRole('alert')).toHaveTextContent(/Full credential re-entry required/);
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
-    expect(configured.credentials).toEqual({ schemes: {} });
+    expect(configured.credentials).toEqual({ schemes: { BearerAuth: { token: 'NEW-SYNTHETIC-BEARER' } } });
     expect(JSON.stringify(configured)).not.toContain('OLD-PRIVATE-PASSWORD');
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Connect');
   });
   it('persists a replacement catalog for native authentication review before any connection configuration', async () => {
     const replacement = { ...definition, name: 'Service B', servers: ['https://service-b.example.test'] };
@@ -246,11 +292,13 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     });
     await open();
     await userEvent.type(screen.getByLabelText('Password'), 'PRIVATE-SERVICE-A-PASSWORD');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'Service B specification' } });
     await userEvent.click(screen.getByRole('button', { name: 'Import catalog' }));
     await screen.findByRole('heading', { name: 'Service B' });
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(screen.getByText(/Review the native authentication choices/)).toBeInTheDocument();
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(screen.getByText(/API origins: https:\/\/service-b.example.test/)).toBeInTheDocument();
@@ -261,10 +309,16 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     current = { ...current, configured: false, values: { reviewed_reads: [] }, draft: { ...definition, auth: { type: 'unsupported' }, operations: [{ ...definition.operations[0], unsupported_reason: 'Unknown authentication scheme' }] },
       authentication: { ...current.authentication!, configured: false, vault_unlocked: false, operations: [{ id: 'health', selection: null, alternatives: [{ index: 0, scheme_ids: ['UnknownAuth'], scopes: {}, supported: false, reason: 'Unknown authentication scheme' }] }] } };
     await open();
+    expect(screen.getByRole('button', { name: 'Save connection' })).toBeDisabled();
+    await integrationStep('Review');
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
-    expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_save')).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('custom_integrations_save', { id: 'auth', definition: {
+      ...current.draft, test_operation: null, operations: current.draft.operations.map(operation => ({ ...operation, read_only: false })),
+    } });
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Connect');
   });
   it.each(['vault', 'string', 'enum', 'boolean', 'integer', 'number'])('clears pending credentials at the shared realm boundary when %s settings change', async kind => {
     current.draft = { ...definition, fields: [
@@ -285,9 +339,26 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     if (kind === 'number') fireEvent.change(screen.getByRole('spinbutton', { name: 'Ratio' }), { target: { value: '2.5' } });
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(screen.getByText(/realm changed.*Re-enter.*credentials/i)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Connect');
+    const save = screen.getByRole('button', { name: /^Save (?:connection|draft)$/ });
+    if (kind === 'vault') {
+      expect(screen.getByLabelText('Username')).toBeRequired();
+      expect(screen.getByLabelText('Password')).toBeRequired();
+      expect(screen.getByRole('region', { name: 'Connection requirements' })).toHaveTextContent('Enter Username.');
+      expect(screen.getByRole('region', { name: 'Connection requirements' })).toHaveTextContent('Enter Password.');
+      expect(save).toBeDisabled();
+      await userEvent.click(save);
+      expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
+      await userEvent.type(screen.getByLabelText('Username'), 'NEW-VAULT-SYNTHETIC-USER');
+      await userEvent.type(screen.getByLabelText('Password'), 'NEW-VAULT-SYNTHETIC-PASSWORD');
+      expect(save).toBeEnabled();
+    }
+    await userEvent.click(save);
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
-    expect(configured.credentials).toEqual({ schemes: {} });
+    expect(configured.credentials).toEqual(kind === 'vault'
+      ? { schemes: { basic: { username: 'NEW-VAULT-SYNTHETIC-USER', password: 'NEW-VAULT-SYNTHETIC-PASSWORD' } } }
+      : { schemes: {} });
+    if (kind === 'vault') expect(configured.values.vault_envelope_id).toBe('other');
     expect(JSON.stringify(configured)).not.toContain('OLD-REALM-PRIVATE-SECRET');
   });
   it.each([true, false])('uses native stale-cipher evidence rather than overall anonymous configuration for Clear visibility: stale=%s', async stale => {
@@ -315,15 +386,18 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
       return baseInvoke(command, args);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'Basic API specification' } });
     await userEvent.click(screen.getByRole('button', { name: 'Import catalog' }));
     await screen.findByRole('heading', { name: 'Authentication API' });
     expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
     expect(screen.getByText(/Save this imported draft.*native authentication choices/i)).toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('list', { name: 'Documented operations' })).toHaveTextContent('GET /health');
+    await integrationStep('Connect');
+    await userEvent.click(screen.getByRole('button', { name: /^Save (?:connection|draft)$/ }));
     expect(screen.getByRole('combobox', { name: 'Vault envelope' })).toBeEnabled();
-    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     expect(screen.getByRole('group', { name: 'Credentials for basic' })).toBeInTheDocument();
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_configure')).toBe(false);
@@ -334,11 +408,14 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     let records = [locked, other];
     invoke.mockImplementation((command, args) => command === 'custom_integrations_list' ? Promise.resolve(records) : baseInvoke(command, args));
     await open();
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Connect');
     const picker = screen.getByRole('combobox', { name: 'Saved integrations' });
     await userEvent.selectOptions(picker, 'other');
     records = [{ ...locked, authentication: { ...locked.authentication, vault_unlocked: true } }, other];
     await userEvent.selectOptions(picker, 'auth');
+    await integrationStep('Test');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled());
     expect(screen.queryByText(/Vault locked.*Open the Vault view/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Password')).toHaveValue('');
@@ -363,18 +440,26 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     });
     await open();
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'other');
+    await integrationStep('Connect');
     fireEvent.change(screen.getByLabelText('Tenant'), { target: { value: 'edited-b' } });
+    await integrationStep('Test');
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Connection test operation' }), 'details');
+    await integrationStep('Review');
+    await integrationDetails('Operation details and source evidence');
     await userEvent.click(screen.getByRole('checkbox', { name: 'I reviewed GET /health as non-mutating' }));
+    await integrationStep('Connect');
     await userEvent.type(screen.getByLabelText('Password'), 'B-PENDING-PRIVATE-SECRET');
     await act(async () => finishB([current, { ...other, authentication: { ...other.authentication, vault_unlocked: true } }]));
     expect(screen.queryByText(/Vault locked.*Open the Vault view/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Tenant')).toHaveValue('edited-b');
     expect(screen.getByLabelText('Password')).toHaveValue('B-PENDING-PRIVATE-SECRET');
+    await integrationStep('Test');
     expect(screen.getByRole('combobox', { name: 'Connection test operation' })).toHaveValue('details');
+    await integrationStep('Review');
     expect(screen.getByRole('checkbox', { name: 'I reviewed GET /health as non-mutating' })).not.toBeChecked();
     await act(async () => finishA([current, other]));
     expect(screen.getByRole('heading', { name: 'Other API' })).toBeInTheDocument();
+    await integrationStep('Connect');
     expect(screen.getByLabelText('Password')).toHaveValue('B-PENDING-PRIVATE-SECRET');
     expect(screen.getByRole('combobox', { name: 'Saved integrations' })).toHaveValue('other');
   });
@@ -403,6 +488,7 @@ describe('issue #28 native authentication and public CA UI (synthetic IPC)', () 
     const credentials = screen.getByRole('group', { name: 'Credentials for basic' });
     await userEvent.type(within(credentials).getByLabelText('Password'), 'PRIVATE-PENDING-PASSWORD');
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? new Promise(() => {}) : baseInvoke(command));
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve the public description' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     const args = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];

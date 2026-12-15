@@ -17,6 +17,8 @@ export type CustomIntegrationAuthentication = {
     scopes: Record<string, string[]>; supported: boolean; reason: string | null }[] }[];
   api_origins: string[]; ca_origins: string[]; configured: boolean; vault_unlocked: boolean;
   requires_reentry: boolean; reentry_reason: string | null; tls: { origin: string; configured: boolean }[];
+  endpoint_options?: { scope: string; documented_servers: unknown[]; operation_count: number }[];
+  endpoint_binding_required?: boolean; endpoint_binding_error?: string | null;
 };
 export type CustomIntegrationField = {
   key: string; source_id?: string; label: string; required?: boolean; secret?: boolean;
@@ -24,11 +26,14 @@ export type CustomIntegrationField = {
   default?: CustomIntegrationScalar; enum?: CustomIntegrationScalar[];
   location: 'header' | 'query'; name: string;
 };
+export type IntegrationSourceEvidenceRow = { source: string; pointer: string; hash: string; version?: unknown; source_role?: 'primary' | 'reference'; [key: string]: unknown };
+export type IntegrationReferenceSlot = { reference_id: string; source_role: 'reference' };
+export type IntegrationEndpointBinding = { server_scope: string; api_base_url: string; insecure_http_acknowledged: boolean };
 export type CustomIntegrationOperation = {
   id: string; method: string; path: string; summary?: string; read_only: boolean;
   parameters?: unknown[]; request_body?: unknown; unsupported_reason?: string;
   connection_test_without_arguments?: boolean; prose_grounded?: boolean;
-  source_evidence?: { source: string; pointer: string; hash: string; version?: string | null; source_role?: 'primary' | 'reference' }[];
+  source_evidence?: (IntegrationSourceEvidenceRow | IntegrationReferenceSlot)[];
   effective_servers?: { url: string; [key: string]: unknown }[];
   effective_security?: unknown; security_schemes?: Record<string, unknown>;
   media_types?: { request: string[]; response: string[] };
@@ -54,6 +59,8 @@ export type CustomIntegrationDefinition = {
     limits?: { documents: number; source_text_bytes: number; request_bytes: number; response_bytes: number };
     grounded_catalog_digest?: string; unvisited_links?: IntegrationUnvisitedLink[]; discovered_link_limit_reached?: boolean };
   source_provenance?: IntegrationSourceProvenance[];
+  endpoint_binding?: IntegrationEndpointBinding; endpoint_binding_required?: true;
+  reference_evidence?: Record<string, IntegrationSourceEvidenceRow>;
 };
 export type CustomIntegrationRecord = {
   id: string; draft: CustomIntegrationDefinition; active: CustomIntegrationDefinition | null;
@@ -78,18 +85,24 @@ export type IntegrationCachedReference = {
   contains_openapi?: boolean; source_provenance?: IntegrationSourceProvenance[]; [key: string]: unknown;
 };
 export type IntegrationNamedDocument = {
-  name: string; text: string; kind?: 'prose'; source_uri?: string; original_url?: string; hash?: string;
+  name: string; text?: string; kind?: 'prose' | 'discover' | 'discovery'; source_uri?: string; original_url?: string; hash?: string;
+  evidence_kind?: 'navigation_only'; visible_text?: string; truncated?: boolean; links_truncated?: boolean;
+  raw_bytes?: number; snapshot_kind?: 'bounded_navigation_not_exact_replay';
+  links?: { link_id: string; label: string; url: string }[];
+  discovery_decision?: { action: 'follow'; link_id: string } | { action: 'stop'; questions: string[] };
+  discovered_contract?: boolean;
   reference_documents?: IntegrationCachedReference[]; source_provenance?: IntegrationSourceProvenance[];
   source_collection_error?: string | null; source_id?: string; extraction_hash?: string; extraction_bytes?: number;
   source_format?: 'utf8_text' | 'html_visible_text'; unvisited_links?: IntegrationUnvisitedLink[]; discovered_link_limit_reached?: boolean;
   [key: string]: unknown;
 };
-export type IntegrationDocument = IntegrationNamedDocument | { url: string; kind?: 'prose'; [key: string]: unknown };
+export type IntegrationDocument = IntegrationNamedDocument | { url: string; kind?: 'prose' | 'discover'; [key: string]: unknown };
+export type IntegrationSourceProgress = { stage: string; decisions?: number; primary_documents?: number; decoded_bytes?: number; [key: string]: unknown };
 export type IntegrationMessage = { role: 'user' | 'assistant'; content: string };
 export type IntegrationBuilderStatus = 'running' | 'cleanup_pending' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'obsolete' | 'unknown';
 export type IntegrationBuilderJob = {
   job_id: string; status: IntegrationBuilderStatus; phase?: string | null; record_id?: string | null;
-  record?: CustomIntegrationRecord | null; error?: string; cleanup_error?: string | null;
+  record?: CustomIntegrationRecord | null; error?: string; cleanup_error?: string | null; source_progress?: IntegrationSourceProgress;
 };
 export type IntegrationBuildRequest = {
   id?: string | null; jobId?: string;
@@ -99,7 +112,7 @@ export type IntegrationBuildRequest = {
 export type IntegrationBuildResult = {
   reply: string; definition: CustomIntegrationDefinition | null; questions: string[];
   record?: CustomIntegrationRecord | null; job_id?: string; status?: IntegrationBuilderStatus; error?: string;
-  phase?: string | null; cleanup_error?: string | null;
+  phase?: string | null; cleanup_error?: string | null; source_progress?: IntegrationSourceProgress;
 };
 export type CustomIntegrationFileHandle = {
   id: string; filename: string; sha256: string; size: number; expires_at_ms: number;

@@ -5,6 +5,7 @@ import type { CustomIntegrationDefinition, CustomIntegrationRecord } from '../..
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep, integrationDetails } from './customIntegrationTestNavigation';
 
 const definition: CustomIntegrationDefinition = {
   name: 'Catalog API', description: 'All documented operations, not an execution guarantee.', instructions: '',
@@ -30,14 +31,17 @@ async function build() {
 async function openSaved(item = record) {
   invoke.mockImplementation(command => command === 'custom_integrations_list' ? Promise.resolve([item]) : baseInvoke(command));
   render(<CustomIntegrationsSettingsTab />);
+  await integrationStep('Describe');
   await screen.findByRole('option', { name: 'Catalog API — active' });
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), item.id);
+  await integrationStep('Review');
 }
 beforeEach(() => { invoke.mockReset(); invoke.mockImplementation(baseInvoke); });
 
 describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
   it('uploads multiple JSON/YAML files alongside pasted source without filesystem paths or automatic installation', async () => {
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     const input = screen.getByLabelText('Upload API documents');
     expect(input).toHaveAttribute('multiple');
     expect(input).toHaveAttribute('accept', expect.stringContaining('.yaml'));
@@ -53,6 +57,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
       message: 'Create an agent for all documented REST operations in the supplied specifications; ask for missing details.', documents: [{ name: 'first.json', text: json }, { name: 'second.yaml', text: yaml }, { name: 'Pasted documentation', text: pasted }], history: [], current: null,
       id: null, jobId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
     });
+    await integrationDetails('Operation details and source evidence');
     expect(screen.getByRole('checkbox', { name: 'I reviewed GET /devices as non-mutating' })).not.toBeChecked();
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate', 'custom_integrations_save'].includes(command))).toBe(false);
     expect(screen.getByText(/OpenAPI.*Swagger.*JSON.*YAML/)).toBeInTheDocument();
@@ -63,10 +68,14 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     ['combined', () => Array.from({ length: 5 }, (_, index) => new File(['x'.repeat(2 * 1024 * 1024)], `${index}.json`)), /8 MiB/],
   ] as const)('rejects an excessive %s upload recoverably without replacing the working draft', async (_kind, files, error) => {
     await openSaved();
+    await integrationStep('Describe');
     await userEvent.upload(screen.getByLabelText('Upload API documents'), files());
     expect(await screen.findByRole('alert')).toHaveTextContent(error);
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Catalog API' })).toBeInTheDocument();
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeInTheDocument();
+    await integrationStep('Describe');
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_build')).toBe(false);
     await userEvent.upload(screen.getByLabelText('Upload API documents'), new File(['{}'], 'recovered.json'));
     expect(await screen.findByText('recovered.json')).toBeInTheDocument();
@@ -74,6 +83,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
   });
   it('rejects oversized UTF-8 pasted text visibly instead of silently truncating the source', async () => {
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     const pasted = screen.getByLabelText('Paste documentation');
     fireEvent.change(pasted, { target: { value: '{}' } });
     fireEvent.change(pasted, { target: { value: 'é'.repeat(1024 * 1024 + 1) } });
@@ -83,14 +93,18 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
   });
   it('retains uploaded sources and the current active draft when native import rejects malformed data', async () => {
     await openSaved();
+    await integrationStep('Describe');
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? Promise.reject(new Error('Malformed YAML; previous draft was not replaced')) : baseInvoke(command));
     await userEvent.upload(screen.getByLabelText('Upload API documents'), new File(['malformed: ['], 'broken.yaml'));
     await screen.findByText('broken.yaml');
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Malformed YAML');
     expect(screen.getByText('broken.yaml')).toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Catalog API' })).toBeInTheDocument();
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeInTheDocument();
+    await integrationStep('Describe');
     expect(invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')?.[1].current).toEqual(definition);
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate', 'custom_integrations_save'].includes(command))).toBe(false);
   });
@@ -101,7 +115,9 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
       { id: 'bulkCreate', method: 'POST', path: '/bulk', summary: 'Bulk create', read_only: false },
     ] };
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? Promise.resolve({ reply: 'Complete catalog', definition: large, questions: [] }) : baseInvoke(command));
-    render(<CustomIntegrationsSettingsTab />); await build();
+    render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
+    await build();
     const list = screen.getByRole('list', { name: 'Documented operations' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(100);
     expect(screen.getByText('Showing 1–100 of 205 matching operations (205 total).')).toBeInTheDocument();
@@ -135,9 +151,11 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     await openSaved({ ...record, draft });
     expect(screen.getByText(/Incomplete inventory coverage/)).toBeInTheDocument();
     expect(screen.getByText(/2 sources.*1 known.*1 unsupported/)).toBeInTheDocument();
-    expect(screen.getByText(/inventory completeness.*not.*execution/i)).toBeInTheDocument();
+    expect(screen.getByText(/complete inventory is not a promise that every operation can run/i)).toBeInTheDocument();
     expect(screen.getByText('Conflicting operation definitions retained')).toBeInTheDocument();
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Review');
     const details = screen.getByText('Operation details and source evidence').closest('details')!;
     await userEvent.click(within(details).getByText('Operation details and source evidence'));
     expect(within(details).getByLabelText('Operation contract and evidence').textContent).toBe(JSON.stringify(operation, null, 2));
@@ -156,6 +174,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     expect(within(destinations).getByText(base)).toBeInTheDocument();
     expect(within(destinations).getByText(override)).toBeInTheDocument();
     expect(within(destinations).getAllByRole('listitem')).toHaveLength(2);
+    await integrationDetails('Operation details and source evidence');
     const baseRead = screen.getByRole('checkbox', { name: `I reviewed GET /health as non-mutating — ${base}` });
     const overrideRead = screen.getByRole('checkbox', { name: `I reviewed GET /health as non-mutating — ${override}` });
     expect(baseRead).not.toBeChecked(); expect(overrideRead).not.toBeChecked();
@@ -170,6 +189,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     await openSaved({ ...record, draft });
     expect(screen.getByRole('heading', { name: 'API destinations' }).nextElementSibling).toHaveTextContent(definition.servers[0]);
     expect(screen.getByText(/Documented destination unavailable/)).toBeInTheDocument();
+    await integrationDetails('Operation details and source evidence');
     expect(screen.getByRole('checkbox', { name: /I reviewed GET \/devices as non-mutating/ })).toBeDisabled();
     const details = screen.getByText('Operation details and source evidence').closest('details')!;
     await userEvent.click(within(details).getByText('Operation details and source evidence'));
@@ -182,11 +202,15 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
     const inactive = { ...record, draft, active: null, enabled: false, test_receipt: 'tested-catalog-revision-1', values: { reviewed_reads: ['list'] } };
     invoke.mockImplementation(command => command === 'custom_integrations_list' ? Promise.resolve([inactive]) : baseInvoke(command));
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Catalog API — inactive' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'catalog');
-    const activate = screen.getByRole('button', { name: 'Activate' });
-    expect(screen.getByRole('button', { name: 'Test connection' })).not.toBeDisabled();
+    await integrationStep('Review');
     expect(screen.getByRole('list', { name: 'Documented operations' })).toHaveTextContent('DELETE /administration');
+    await integrationStep('Test');
+    expect(screen.getByRole('button', { name: 'Test connection' })).not.toBeDisabled();
+    await integrationStep('Activate');
+    const activate = screen.getByRole('button', { name: 'Activate' });
     if (complete) {
       expect(activate).not.toBeDisabled();
     } else {
@@ -194,6 +218,7 @@ describe('issue #26 complete structured catalog UI (synthetic IPC)', () => {
       expect(screen.getByText(/Resolve.*inventory diagnostics.*reimport.*activation/i)).toBeInTheDocument();
       await userEvent.click(activate);
       expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_activate')).toBe(false);
+      await integrationStep('Review');
       await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
       expect(invoke).toHaveBeenCalledWith('custom_integrations_save', { id: 'catalog', definition: draft });
     }

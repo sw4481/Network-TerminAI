@@ -14,6 +14,133 @@ const METHODS: &[&str] = &[
     "get", "head", "post", "put", "patch", "delete", "options", "trace",
 ];
 
+fn reference_id(row: &Value) -> Result<String, String> {
+    let mut canonical = row.clone();
+    canonical.sort_all_objects();
+    Ok(digest(
+        &serde_json::to_vec(&canonical).map_err(|_| "Invalid reference evidence")?,
+    ))
+}
+fn hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+fn validate_reference_registry(definition: &Value) -> Result<(), String> {
+    let Some(registry) = definition.get("reference_evidence") else {
+        return Ok(());
+    };
+    let registry = registry
+        .as_object()
+        .ok_or("Reference evidence registry must be an object")?;
+    for (id, row) in registry {
+        if !hex_digest(id)
+            || !row.is_object()
+            || row["source_role"] != "reference"
+            || row["source"].as_str().is_none_or(str::is_empty)
+            || !row["pointer"].is_string()
+            || row.get("version").is_none()
+            || row["hash"].as_str().is_none_or(|hash| !hex_digest(hash))
+            || reference_id(row)? != *id
+        {
+            return Err("Invalid or tampered reference evidence registry entry".into());
+        }
+    }
+    Ok(())
+}
+/// Indexed provenance never changes native primary ownership or executable contracts.
+pub(super) fn validate_reference_evidence(definition: &Value) -> Result<(), String> {
+    validate_reference_registry(definition)?;
+    for operation in definition["operations"].as_array().into_iter().flatten() {
+        for row in operation["source_evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = row.get("reference_id") {
+                let id = id
+                    .as_str()
+                    .ok_or("Invalid indexed reference evidence identity")?;
+                if row.as_object().is_none_or(|object| object.len() != 2)
+                    || row["source_role"] != "reference"
+                    || !hex_digest(id)
+                    || definition["reference_evidence"].get(id).is_none()
+                {
+                    return Err("Dangling or malformed indexed reference evidence".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn merge_reference_evidence(target: &mut Value, source: &Value) -> Result<(), String> {
+    validate_reference_evidence(source)?;
+    let Some(incoming) = source.get("reference_evidence").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if target.get("reference_evidence").is_none() {
+        target["reference_evidence"] = json!({});
+    }
+    let registry = target["reference_evidence"]
+        .as_object_mut()
+        .ok_or("Invalid reference evidence registry")?;
+    for (id, row) in incoming {
+        if registry.get(id).is_some_and(|previous| previous != row) {
+            return Err("Conflicting reference evidence identity".into());
+        }
+        registry.insert(id.clone(), row.clone());
+    }
+    Ok(())
+}
+fn intern_operation_evidence(
+    operation: &mut Value,
+    registry: &mut serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    for row in operation["source_evidence"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if row["source_role"] == "reference" && row.get("reference_id").is_none() {
+            let id = reference_id(row)?;
+            if registry.get(&id).is_some_and(|previous| previous != &*row) {
+                return Err("Conflicting reference evidence identity".into());
+            }
+            registry.insert(id.clone(), row.clone());
+            *row = json!({"reference_id":id,"source_role":"reference"});
+        }
+    }
+    Ok(())
+}
+/// Preserve legacy inline wire shape unless redundant provenance exceeds admission.
+pub(super) fn compact_reference_evidence_if_needed(definition: &mut Value) -> Result<(), String> {
+    validate_reference_evidence(definition)?;
+    if serde_json::to_vec(definition)
+        .map_err(|_| "Invalid definition")?
+        .len()
+        <= MAX_SOURCE_BYTES
+    {
+        return Ok(());
+    }
+    let mut registry = definition
+        .get("reference_evidence")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for operation in definition["operations"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        intern_operation_evidence(operation, &mut registry)?;
+    }
+    if !registry.is_empty() {
+        definition["reference_evidence"] = Value::Object(registry);
+    }
+    validate_reference_evidence(definition)
+}
+
 pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
     if documents.is_empty() || documents.len() > 16 {
         return Err("Supply 1–16 structured documents; coverage is incomplete".into());
@@ -64,6 +191,7 @@ pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
         match imported {
             Ok(mut imported) => {
                 if let Some(result) = &mut result {
+                    merge_reference_evidence(result, &imported)?;
                     result["operations"]
                         .as_array_mut()
                         .unwrap()
@@ -128,6 +256,7 @@ pub fn import_documents(documents: &[Value]) -> Result<Value, String> {
     }
     reconcile(&mut result)?;
     finish(&mut result)?;
+    compact_reference_evidence_if_needed(&mut result)?;
     validate_definition(&result)?;
     Ok(result)
 }
@@ -636,6 +765,14 @@ impl Context<'_> {
     }
 }
 
+const RECURSIVE_SCHEMA: &str =
+    "Recursive JSON Schema retained; native execution of this contract is unsupported";
+
+struct ReferenceFrame {
+    key: String,
+    position: Position,
+    schema_depth: usize,
+}
 struct Resolver<'a> {
     document: &'a Value,
     resources: &'a Resources,
@@ -650,9 +787,10 @@ impl Resolver<'_> {
         &mut self,
         pointer: &str,
         current: Context<'_>,
-        stack: &mut Vec<String>,
+        stack: &mut Vec<ReferenceFrame>,
         depth: usize,
         position: Position,
+        schema_depth: usize,
     ) -> Option<Value> {
         let key = format!(
             "{}#{pointer}",
@@ -661,11 +799,6 @@ impl Resolver<'_> {
                 .map(|s| format!("uri:{s}"))
                 .unwrap_or_else(|| format!("upload:{}", current.source))
         );
-        if stack.contains(&key) {
-            self.diagnostics
-                .push("Cyclic reference; coverage is incomplete".into());
-            return None;
-        }
         let Some(target) = current.document.pointer(pointer) else {
             self.diagnostics
                 .push("Unresolved reference fragment; coverage is incomplete".into());
@@ -684,18 +817,37 @@ impl Resolver<'_> {
         if !self.evidence.contains(&evidence) {
             self.evidence.push(evidence);
         }
-        stack.push(key);
-        let resolved = self.resolve(target, stack, depth + 1, position, current);
+        if let Some(frame) = stack.iter().find(|frame| frame.key == key) {
+            let structural_schema = position == Position::Object(SpecObject::Schema)
+                && frame.position == position
+                && schema_depth > frame.schema_depth;
+            self.diagnostics.push(
+                if structural_schema {
+                    RECURSIVE_SCHEMA
+                } else {
+                    "Cyclic reference; coverage is incomplete"
+                }
+                .into(),
+            );
+            return None;
+        }
+        stack.push(ReferenceFrame {
+            key,
+            position,
+            schema_depth,
+        });
+        let resolved = self.resolve(target, stack, depth + 1, position, current, schema_depth);
         stack.pop();
         Some(resolved)
     }
     fn resolve(
         &mut self,
         value: &Value,
-        stack: &mut Vec<String>,
+        stack: &mut Vec<ReferenceFrame>,
         depth: usize,
         position: Position,
         current: Context<'_>,
+        schema_depth: usize,
     ) -> Value {
         self.nodes += 1;
         if let Some(text) = value.as_str() {
@@ -725,6 +877,7 @@ impl Resolver<'_> {
                                 _ => Position::Literal,
                             },
                             current,
+                            schema_depth,
                         )
                     })
                     .collect(),
@@ -743,12 +896,12 @@ impl Resolver<'_> {
                         }
                         if let Some(fragment)=reference.strip_prefix('#') {
                             let pointer=match decode_pointer(fragment){Ok(p)=>p,Err(error)=>{self.diagnostics.push(error);return None;}};
-                            self.pointer(&pointer,current,stack,depth,position)
+                            self.pointer(&pointer,current,stack,depth,position,schema_depth)
                         }else{
                             let (uri,pointer)=match reference_location(current.uri,reference){Ok(target)=>target,Err(error)=>{self.diagnostics.push(format!("{error}; coverage is incomplete"));return None;}};
                             let Some(resource)=self.resources.get(&uri).cloned() else{self.diagnostics.push("External reference source is unavailable; coverage is incomplete".into());return None;};
                             let context=Context{document:&resource.document,uri:Some(&resource.uri),source:&resource.uri,hash:&resource.hash};
-                            self.pointer(&pointer,context,stack,depth,position)
+                            self.pointer(&pointer,context,stack,depth,position,schema_depth)
                         }
                     });
                     if let Some(Value::Bool(boolean)) = target {
@@ -777,7 +930,20 @@ impl Resolver<'_> {
                         Position::Map(kind) => Position::Object(kind),
                         _ => Position::Literal,
                     };
-                    let resolved = self.resolve(child, stack, depth + 1, child_position, current);
+                    let structural_schema = position == Position::Object(SpecObject::Schema)
+                        && matches!(
+                            key.as_str(),
+                            "properties" | "items" | "additionalProperties"
+                        )
+                        && child.is_object();
+                    let resolved = self.resolve(
+                        child,
+                        stack,
+                        depth + 1,
+                        child_position,
+                        current,
+                        schema_depth + usize::from(structural_schema),
+                    );
                     if result.get(key).is_some_and(|target| target != &resolved) {
                         self.diagnostics.push(format!(
                             "Conflicting reference sibling {key}; coverage is incomplete"
@@ -884,12 +1050,17 @@ fn import_context(
         0,
         Position::Map(SpecObject::SecurityScheme),
         context,
+        0,
     );
     let root_diagnostics = std::mem::take(&mut resolver.diagnostics);
     let mut warnings = root_diagnostics.clone();
-    let mut complete = warnings.is_empty();
+    let mut complete = warnings
+        .iter()
+        .all(|diagnostic| diagnostic == RECURSIVE_SCHEMA);
     let mut operations = Vec::new();
-    let mut output_bytes = 0;
+    let mut reference_evidence = serde_json::Map::new();
+    let mut indexed_evidence = false;
+    let mut output_bytes = 0usize;
     let mut items = VecDeque::new();
     for section in ["paths", "webhooks"] {
         if let Some(paths) = document[section].as_object() {
@@ -922,6 +1093,7 @@ fn import_context(
             0,
             Position::Object(SpecObject::PathItem),
             context,
+            0,
         );
         if !item.is_object() {
             resolver
@@ -931,7 +1103,12 @@ fn import_context(
         let references = resolver.evidence.clone();
         let item_diagnostics = resolver.diagnostics.clone();
         if !item_diagnostics.is_empty() {
-            complete = false;
+            if item_diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic != RECURSIVE_SCHEMA)
+            {
+                complete = false;
+            }
             warnings.extend(
                 item_diagnostics
                     .iter()
@@ -1024,17 +1201,42 @@ fn import_context(
                 json!({"source":source,"pointer":format!("{pointer}/{method}"),"hash":hash,"version":version,"source_role":"primary"}),
             ];
             evidence.extend(references.iter().cloned());
-            let entry = json!({"id":id,"documented_id":op["operationId"],"method":method.to_ascii_uppercase(),"path":path,
+            let mut entry = json!({"id":id,"documented_id":op["operationId"],"method":method.to_ascii_uppercase(),"path":path,
                 "summary":op["summary"].as_str().unwrap_or(""),"read_only":false,
                 "parameters":parameters,"request_body":request_body,"effective_servers":effective_servers,
                 "effective_security":effective_security,"security_schemes":security_schemes,
                 "media_types":{"request":request_media,"response":response_media},
                 "operation_kind":if inbound { "inbound" } else { "outbound" },
                 "definition_version":version,"documented_contract":op,"diagnostics":diagnostics,"source_evidence":evidence});
+            if indexed_evidence {
+                intern_operation_evidence(&mut entry, &mut reference_evidence)?;
+            }
             output_bytes += serde_json::to_vec(&entry)
                 .map_err(|_| "Invalid operation data")?
                 .len();
-            if output_bytes > MAX_SOURCE_BYTES || started.elapsed() > Duration::from_secs(5) {
+            let registry_bytes = serde_json::to_vec(&reference_evidence)
+                .map_err(|_| "Invalid reference evidence")?
+                .len();
+            if !indexed_evidence && output_bytes.saturating_add(registry_bytes) > MAX_SOURCE_BYTES {
+                for operation in &mut operations {
+                    intern_operation_evidence(operation, &mut reference_evidence)?;
+                }
+                intern_operation_evidence(&mut entry, &mut reference_evidence)?;
+                indexed_evidence = true;
+                output_bytes = operations
+                    .iter()
+                    .chain(std::iter::once(&entry))
+                    .try_fold(0usize, |bytes, operation| {
+                        serde_json::to_vec(operation).map(|text| bytes + text.len())
+                    })
+                    .map_err(|_| "Invalid operation data")?;
+            }
+            let registry_bytes = serde_json::to_vec(&reference_evidence)
+                .map_err(|_| "Invalid reference evidence")?
+                .len();
+            if output_bytes.saturating_add(registry_bytes) > MAX_SOURCE_BYTES
+                || started.elapsed() > Duration::from_secs(5)
+            {
                 return Err("Expanded definition byte/time limit reached; coverage is incomplete; no truncated catalog was returned".into());
             }
             operations.push(entry);
@@ -1050,8 +1252,12 @@ fn import_context(
         "fields":[],"operations":operations,"test_operation":null,"sources":[source],"warnings":warnings,
         "definition_versions":[{"source":source,"version":version,"spec_version":document.get("openapi").unwrap_or(&document["swagger"])}],
         "coverage":{"complete":complete,"source_count":1,"known_operations":operations.len(),"unsupported_operations":0}});
+    if !reference_evidence.is_empty() {
+        definition["reference_evidence"] = Value::Object(reference_evidence);
+    }
     reconcile(&mut definition)?;
     finish(&mut definition)?;
+    compact_reference_evidence_if_needed(&mut definition)?;
     validate_definition(&definition)?;
     Ok(definition)
 }

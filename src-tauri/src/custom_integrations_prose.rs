@@ -1087,9 +1087,13 @@ pub fn ground(
             .as_array()
             .is_some_and(|rows| rows.iter().any(|row| row["source"] == candidate_name));
         if from_prose {
-            let structured = operation["source_evidence"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["source"] != candidate_name));
+            let structured = operation["source_evidence"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["source"]
+                        .as_str()
+                        .is_some_and(|source| source != candidate_name)
+                })
+            });
             // Reconciled structured contracts remain immutable structured inventory.
             if !structured {
                 operation["prose_grounded"] = json!(true);
@@ -1101,6 +1105,7 @@ pub fn ground(
         }
     }
     if let Some(previous) = previous {
+        importer::merge_reference_evidence(&mut definition, previous)?;
         let mut old = Vec::new();
         let mut superseded = Vec::new();
         for operation in previous["operations"]
@@ -1250,6 +1255,7 @@ pub fn ground(
     for source in request["documents"].as_array().unwrap() {
         definition["source_provenance"].as_array_mut().unwrap().push(json!({"kind":"prose","source_id":source["source_id"],"hash":source["hash"],"name":source["name"],"status":"extracted","exhaustiveness":"unknown"}));
     }
+    importer::compact_reference_evidence_if_needed(&mut definition)?;
     super::super::validate_definition(&definition)?;
     Ok(Grounded {
         definition,
@@ -1301,6 +1307,7 @@ fn critical_digest(definition: &Value) -> Result<String, String> {
                 "unsupported_reason",
                 "connection_test_without_arguments",
                 "summary",
+                "endpoint_binding",
             ] {
                 contract.as_object_mut().unwrap().remove(key);
             }

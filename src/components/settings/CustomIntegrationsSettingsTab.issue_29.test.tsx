@@ -5,6 +5,7 @@ import type { CustomIntegrationDefinition, CustomIntegrationRecord } from '../..
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep } from './customIntegrationTestNavigation';
 
 const primary = 'https://specs.example.test/openapi.json';
 const reference = 'https://schemas.example.test/common.json';
@@ -36,20 +37,24 @@ const baseInvoke = async (command: string) => {
 };
 async function open() {
   render(<CustomIntegrationsSettingsTab />);
+  await integrationStep('Describe');
   await screen.findByRole('option', { name: 'Public Source API — active' });
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'public-source');
+  await integrationStep('Describe');
 }
 beforeEach(() => { current = record; invoke.mockReset(); invoke.mockImplementation(baseInvoke); });
 
 describe('issue #29 public structured sources UI (synthetic IPC)', () => {
   it('shows primary/reference provenance and preserves opaque cached source metadata when an operator adds a source', async () => {
     await open();
+    await integrationStep('Review');
     const evidence = screen.getByRole('list', { name: 'Source collection evidence' });
     expect(evidence).toHaveTextContent(primary); expect(evidence).toHaveTextContent(reference);
     expect(evidence).toHaveTextContent('primary-hash'); expect(evidence).toHaveTextContent('reference-hash');
     expect(screen.getByText(/1.*reference document/)).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Documented operations' })).not.toHaveTextContent('/unrelated');
     expect(screen.getByText('2 documented operations')).toBeInTheDocument();
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: '{"openapi":"3.1.0","paths":{}}' } });
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Include this additional primary specification' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
@@ -61,7 +66,9 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
     await open();
     expect(screen.getByLabelText('Documentation URL')).toHaveValue('');
     expect(screen.getByText('Fetched API', { selector: '.custom-integration-uploads span' })).toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('list', { name: 'Source collection evidence' })).toHaveTextContent('primary-hash');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Only improve the description, reuse saved sources' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     const args = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];
@@ -101,6 +108,8 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
+    await userEvent.selectOptions(screen.getByLabelText('Documentation URL format'), 'structured');
     fireEvent.change(screen.getByLabelText('Documentation URL'), { target: { value: primary } });
     const button = screen.getByRole('button', { name: 'Import catalog' });
     expect(button).toBeEnabled();
@@ -118,6 +127,8 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
   it('enables URL-only AI generation with the explicit all-operations default request', async () => {
     invoke.mockImplementation(command => command === 'custom_integrations_list' ? Promise.resolve([]) : baseInvoke(command));
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
+    await userEvent.selectOptions(screen.getByLabelText('Documentation URL format'), 'structured');
     fireEvent.change(screen.getByLabelText('Documentation URL'), { target: { value: primary } });
     expect(screen.getByRole('button', { name: 'Generate draft' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Generate draft' }));
@@ -131,6 +142,7 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
     const added = '{"openapi":"3.1.0","paths":{}}';
     await userEvent.upload(screen.getByLabelText('Upload API documents'), new File([added], 'added.json', { type: 'application/json' }));
     await screen.findByText('added.json');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'openapi: 3.1.0\npaths: {}' } });
     const extraUrl = 'https://extra-specs.example.test/api.yaml';
     fireEvent.change(screen.getByLabelText('Documentation URL'), { target: { value: extraUrl } });
@@ -159,11 +171,16 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
     expect(invoke).toHaveBeenCalledWith('custom_integrations_builder_cancel', { jobId });
     expect(await screen.findByText(/Source import cancelled.*no remote rollback/i)).toBeInTheDocument();
     expect(screen.getByLabelText('Documentation URL')).toHaveValue(attempted);
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeInTheDocument();
+    await integrationStep('Describe');
     await act(async () => finish({ reply: 'Late source', definition: { ...definition, name: 'Late replacement' }, questions: [], record: { ...record, draft: { ...definition, name: 'Late replacement' } }, job_id: jobId, status: 'completed' }));
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Public Source API' })).toBeInTheDocument();
     expect(screen.queryByText('Late replacement')).not.toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('list', { name: 'Source collection evidence' })).toHaveTextContent(attempted);
+    await integrationStep('Describe');
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_build', 'custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate'].includes(command))).toBe(false);
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Revise saved metadata without collecting the cancelled URL again' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
@@ -184,11 +201,14 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
     fireEvent.change(screen.getByLabelText('Documentation URL'), { target: { value: primary } });
     await userEvent.click(screen.getByRole('button', { name: 'Import catalog' }));
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'other');
+    await integrationStep('Connect');
     await userEvent.type(screen.getByLabelText('Password'), 'OTHER-RECORD-PENDING-SECRET');
     persisted = { ...record, draft: { ...definition, name: 'Collected Background API' }, builder: { ...record.builder!, job_id: jobId, generation: 2 } };
     await act(async () => finish({ reply: 'Collected source', definition: persisted.draft, questions: [], record: persisted, job_id: jobId, status: 'completed' }));
     expect(await screen.findByRole('option', { name: 'Collected Background API — active' })).toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Other Source API' })).toBeInTheDocument();
+    await integrationStep('Connect');
     expect(screen.getByLabelText('Password')).toHaveValue('OTHER-RECORD-PENDING-SECRET');
     expect(screen.getByRole('combobox', { name: 'Saved integrations' })).toHaveValue('other');
     expect(invoke.mock.calls.filter(([command]) => command === 'custom_integrations_import_public')).toHaveLength(1);
@@ -207,6 +227,7 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     await open();
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: pasted } });
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Generate from all provided specifications' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
@@ -231,14 +252,18 @@ describe('issue #29 public structured sources UI (synthetic IPC)', () => {
     current = { ...record, builder: { ...record.builder!, status: 'failed', error: 'Public source collection failed; previous draft preserved.', documents: [{ name: 'Blocked public source', text: '', original_url: failed,
       source_collection_error: 'Public source address policy blocked this URL', source_provenance: [{ kind: 'primary', original_url: failed, status: 'blocked', error: 'Address policy blocked before fetch', bytes: 0, redirects: [] }] }] } };
     await open();
+    await integrationStep('Review');
     const evidence = screen.getByRole('list', { name: 'Source collection evidence' });
     expect(evidence).toHaveTextContent(failed); expect(evidence).toHaveTextContent('blocked');
     expect(evidence).not.toHaveTextContent(primary);
     expect(screen.getByText(/Latest source collection is incomplete/)).toBeInTheDocument();
     expect(screen.getByText('Public source address policy blocked this URL')).toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Public Source API' })).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Documented operations' })).toHaveTextContent('/admin');
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeInTheDocument();
+    await integrationStep('Describe');
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate'].includes(command))).toBe(false);
   });
 });

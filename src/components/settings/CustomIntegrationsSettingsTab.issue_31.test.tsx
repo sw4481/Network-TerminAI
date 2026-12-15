@@ -6,6 +6,7 @@ import type { CustomIntegrationDefinition } from '../../lib/customIntegrations';
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep } from './customIntegrationTestNavigation';
 
 const active: CustomIntegrationDefinition = {
   name: 'Revision API', description: 'Installed inventory', instructions: 'Use native API tools.',
@@ -50,21 +51,27 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — inactive' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
+    await integrationStep('Review');
     expect(screen.getByRole('alert')).toHaveTextContent(recovery);
+    await integrationStep('Activate');
     const enable = screen.getByRole('button', { name: 'Enable installed version' });
     expect(enable).toBeDisabled();
     await userEvent.click(enable);
     expect(invoke.mock.calls.some(([command]) => command === 'custom_integrations_set_enabled')).toBe(false);
     expect(screen.getByRole('group', { name: 'Replacement review' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
+    await integrationStep('Review');
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await integrationStep('Test');
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate'].includes(command))).toBe(false);
   });
   it('requires replacement acknowledgement and sends the exact tested revision and receipt', async () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     const review = screen.getByRole('group', { name: 'Replacement review' });
     expect(review).toHaveTextContent('Active revision 1');
     expect(review).toHaveTextContent('Draft revision 3');
@@ -92,6 +99,7 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     const acknowledge = screen.getByRole('checkbox', { name: 'I reviewed this replacement and its newly exposed authority' });
     await userEvent.click(acknowledge);
     await userEvent.click(screen.getByRole('button', { name: 'Activate replacement' }));
@@ -111,6 +119,7 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — inactive' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Enable installed version' }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_set_enabled', { id: 'revision', enabled: true, architectEnabled: false });
@@ -139,11 +148,14 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
+    await integrationStep('Connect');
     await userEvent.click(screen.getByRole('button', { name: 'Clear stored credentials…' }));
     await userEvent.click(screen.getByRole('button', { name: 'Clear credentials and disable integration' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('ciphertext cleanup failed');
-    expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).not.toBeChecked();
     expect(screen.getByText(/Native credential status: not configured/)).toBeInTheDocument();
+    await integrationStep('Activate');
+    expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Enable installed version' })).toBeInTheDocument();
   });
   it.each([true, false])('uses native pending-replacement=%s rather than revision equality or enabled status', async pending => {
@@ -157,6 +169,7 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: `Revision API — ${pending ? 'active' : 'inactive'}` });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     if (pending) {
       const review = screen.getByRole('group', { name: 'Replacement review' });
       await userEvent.click(within(review).getByRole('checkbox', { name: 'I reviewed this replacement and its newly exposed authority' }));
@@ -177,9 +190,12 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     await userEvent.click(screen.getByRole('checkbox', { name: 'I reviewed this replacement and its newly exposed authority' }));
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeEnabled();
+    await integrationStep('Test');
     await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    await integrationStep('Activate');
     expect(await screen.findByRole('alert')).toHaveTextContent('previous receipt invalidated');
     expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
     expect(screen.getByRole('checkbox', { name: 'I reviewed this replacement and its newly exposed authority' })).not.toBeChecked();
@@ -201,11 +217,12 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     await userEvent.click(screen.getByRole('checkbox', { name: 'I reviewed this replacement and its newly exposed authority' }));
     await userEvent.click(screen.getByRole('button', { name: 'Activate replacement' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Integration activated; obsolete ciphertext cleanup failed');
     expect(screen.queryByRole('group', { name: 'Replacement review' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Activate replacement' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Activate replacement' })).not.toBeInTheDocument();
     expect(invoke.mock.calls.some(([command]) => command === 'agents_list')).toBe(true);
     expect(invoke.mock.calls.filter(([command]) => command === 'custom_integrations_activate')).toHaveLength(1);
   });
@@ -224,8 +241,11 @@ describe('issue #31 reviewed replacement UI (synthetic IPC)', () => {
     render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Revision API — inactive' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'revision');
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Activate' })).toBeEnabled();
+    await integrationStep('Test');
     await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    await integrationStep('Activate');
     expect(await screen.findByRole('alert')).toHaveTextContent('Native state refresh failed');
     expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Activate' }));

@@ -5,6 +5,7 @@ import type { CustomIntegrationDefinition, CustomIntegrationRecord } from '../..
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep, integrationDetails } from './customIntegrationTestNavigation';
 
 const definition: CustomIntegrationDefinition = {
   name: 'Builder API', description: 'Native canonical catalogue', instructions: '', servers: ['https://builder.example.test'],
@@ -24,8 +25,10 @@ const baseInvoke = async (command: string) => {
 async function openSaved(item = record) {
   invoke.mockImplementation(command => command === 'custom_integrations_list' ? Promise.resolve([item]) : baseInvoke(command));
   const view = render(<CustomIntegrationsSettingsTab />);
+  await integrationStep('Describe');
   await screen.findByRole('option', { name: 'Builder API — active' });
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), item.id);
+  await integrationStep('Connect');
   return view;
 }
 beforeEach(() => { invoke.mockReset(); invoke.mockImplementation(baseInvoke); });
@@ -54,6 +57,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Result limit' }), { target: { value: '0' } });
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Sample ratio' }), { target: { value: '0.25' } });
     await userEvent.type(screen.getByLabelText('API secret'), 'entered-secret');
+    await integrationStep('Review');
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_configure', {
       id: 'builder', values: { vault_envelope_id: 'envelope', reviewed_reads: ['health'], settings: { tenant: 'configured-tenant', mode: 'strict', enabled: false, limit: 0, ratio: 0.25 } },
@@ -65,11 +69,14 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     const documents = [{ name: 'api.yaml', text: 'openapi: 3.1.0\npaths: {}' }];
     await openSaved({ ...record, values: { ...record.values, settings: { tenant: 'PRIVATE-CONNECTION-VALUE' } },
       builder: { messages, documents, questions: ['Which region label?'], job_id: '00000000-0000-4000-8000-000000000001', status: 'completed', generation: 1 } });
+    await integrationStep('Describe');
     expect(screen.getByRole('list', { name: 'Conversation' })).toHaveTextContent('Which tenant label should I use?');
     expect(screen.getByRole('list', { name: 'Questions' })).toHaveTextContent('Which region label?');
     expect(screen.getByText('api.yaml', { selector: '.custom-integration-uploads span' })).toBeInTheDocument();
+    await integrationStep('Connect');
     await userEvent.type(screen.getByLabelText('Password'), 'PRIVATE-UNSAVED-PASSWORD');
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? new Promise(() => {}) : baseInvoke(command));
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Call it Regional Inventory' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     const args = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];
@@ -93,6 +100,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       if (command === 'custom_integrations_builder_cancel') return Promise.resolve({ job_id: jobId, status: 'cancelled', record });
       return baseInvoke(command);
     });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve the metadata' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     expect(screen.getByRole('button', { name: 'Cancel generation' })).toBeEnabled();
@@ -103,6 +111,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     expect(await screen.findByText(/Generation cancelled.*no remote rollback/i)).toBeInTheDocument();
     finish({ reply: 'Late answer', definition: { ...definition, name: 'Obsolete replacement' }, questions: [], record: { ...record, draft: { ...definition, name: 'Obsolete replacement' } }, job_id: jobId, status: 'completed' });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel generation' })).not.toBeInTheDocument());
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Builder API' })).toBeInTheDocument();
     expect(screen.queryByText('Obsolete replacement')).not.toBeInTheDocument();
     expect(invoke.mock.calls.some(([command]) => ['custom_integrations_configure', 'custom_integrations_test', 'custom_integrations_activate'].includes(command))).toBe(false);
@@ -115,6 +124,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       if (command === 'custom_integrations_builder_status' || command === 'custom_integrations_builder_cancel') return Promise.resolve({ job_id: jobId, status: 'unknown', record: null });
       return baseInvoke(command);
     });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve metadata' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     await userEvent.click(screen.getByRole('button', { name: 'Cancel generation' }));
@@ -132,6 +142,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       if (command === 'custom_integrations_builder_cancel') return Promise.resolve({ job_id: jobId, status: ++cancellations === 1 ? 'unknown' : 'cancelled', record: null });
       return baseInvoke(command);
     });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve metadata' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     await userEvent.click(screen.getByRole('button', { name: 'Cancel generation' }));
@@ -149,11 +160,14 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve this draft' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'other');
+    await integrationStep('Review');
     finish({ reply: 'Old job answer', definition: { ...definition, name: 'Stale draft' }, questions: [], record: { ...record, draft: { ...definition, name: 'Stale draft' } }, job_id: jobId, status: 'completed' });
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Other API' })).toBeInTheDocument());
     expect(screen.queryByText('Stale draft')).not.toBeInTheDocument();
@@ -172,16 +186,21 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     const view = render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve metadata' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Configured AI provider unavailable');
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeInTheDocument();
+    await integrationStep('Describe');
     expect(screen.getByRole('button', { name: 'Revise draft' })).toBeEnabled();
     view.unmount(); render(<CustomIntegrationsSettingsTab />);
     await screen.findByRole('option', { name: 'Builder API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'builder');
+    await integrationStep('Describe');
     expect(screen.getByRole('list', { name: 'Conversation' })).toHaveTextContent('Improve metadata');
     expect(screen.getByRole('list', { name: 'Questions' })).toHaveTextContent('Which tenant name?');
     expect(screen.getByText('api.yaml', { selector: '.custom-integration-uploads span' })).toBeInTheDocument();
@@ -200,9 +219,18 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     ] };
     const item = { ...record, draft, values: { ...record.values, reviewed_reads: ['dynamic', 'path', 'body', 'unsupported'], settings: { tenant: 'tenant-a', limit: 0 } } };
     await openSaved(item);
+    await integrationStep('Test');
     const select = screen.getByRole('combobox', { name: 'Connection test operation' });
-    expect(within(select).getAllByRole('option')).toHaveLength(1);
+    expect(within(select).getAllByRole('option')).toHaveLength(2);
+    expect(within(select).getByRole('option', { name: 'GET /fixed-health' })).toBeInTheDocument();
+    for (const name of ['GET /dynamic', 'GET /devices/{id}', 'POST /required-body', 'GET /unsupported']) {
+      expect(within(select).queryByRole('option', { name })).not.toBeInTheDocument();
+    }
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Review');
+    await integrationDetails('Operation details and source evidence');
     await userEvent.click(screen.getByRole('checkbox', { name: 'I reviewed GET /fixed-health as non-mutating' }));
+    await integrationStep('Test');
     expect(within(select).getByRole('option', { name: 'GET /fixed-health' })).toBeInTheDocument();
     expect(within(select).getAllByRole('option')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
@@ -212,7 +240,9 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       if (command === 'custom_integrations_test') return Promise.resolve({ ok: true, message: 'Native health verified' });
       return baseInvoke(command);
     });
+    await integrationStep('Review');
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    await integrationStep('Test');
     await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_test', { id: 'builder' });
   });
@@ -227,10 +257,13 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       if (command === 'custom_integrations_save') return Promise.resolve({ ...record, draft: args.definition });
       return baseInvoke(command);
     });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'New service B specification' } });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Create service B metadata' } });
     await userEvent.click(screen.getByRole('button', { name: mode === 'import' ? 'Import catalog' : 'Revise draft' }));
     await screen.findByRole('heading', { name: 'Service B' });
+    await integrationStep('Connect');
     if (mode === 'import') {
       expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
       expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
@@ -240,6 +273,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       expect(screen.getByLabelText('Password')).toHaveValue('');
     }
     expect(screen.getByText(/Re-enter.*unsaved credentials/i)).toBeInTheDocument();
+    await integrationStep('Review');
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
     expect(configured.credentials).toEqual({});
@@ -257,29 +291,42 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve labels' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
+    await integrationStep('Review');
+    await integrationDetails('Operation details and source evidence');
     expect(screen.getByRole('checkbox', { name: 'I reviewed GET /health as non-mutating' })).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: 'Connection test operation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    expect(screen.getByRole('searchbox', { name: 'Search documented operations' })).toBeEnabled();
+    await integrationStep('Connect');
     expect(screen.getByLabelText('Tenant header')).toBeDisabled();
     expect(screen.getByLabelText('Password')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+    await integrationStep('Test');
+    expect(screen.getByRole('combobox', { name: 'Connection test operation' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+    await integrationStep('Activate');
     expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Disable integration' })).toBeEnabled();
-    expect(screen.getByRole('searchbox', { name: 'Search documented operations' })).toBeEnabled();
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'other');
+    await integrationStep('Review');
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Other API' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Tenant header')).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+    await integrationStep('Connect');
+    expect(screen.getByLabelText('Tenant header')).toBeEnabled();
+    await integrationStep('Test');
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
   });
   it('sends and displays an explicit all-operations request for sources-only generation', async () => {
     invoke.mockImplementation(command => command === 'custom_integrations_build' ? new Promise(() => {}) : baseInvoke(command));
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     expect(screen.getByRole('button', { name: 'Generate draft' })).toBeDisabled();
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'openapi: 3.1.0\npaths: {}' } });
     await userEvent.click(screen.getByRole('button', { name: 'Generate draft' }));
     const request = invoke.mock.calls.find(([command]) => command === 'custom_integrations_build')![1];
@@ -287,6 +334,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     expect(request.message).toBe(expected);
     expect(request.history).toEqual([]);
     expect(request.documents).toEqual([{ name: 'Pasted documentation', text: 'openapi: 3.1.0\npaths: {}' }]);
+    await integrationStep('Describe');
     expect(screen.getByRole('list', { name: 'Conversation' })).toHaveTextContent(expected);
   });
   it('shows required booleans without documented defaults as unset and lets false be chosen directly', async () => {
@@ -298,6 +346,7 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     expect(screen.queryByRole('checkbox', { name: 'Require acknowledgement' })).not.toBeInTheDocument();
     await userEvent.selectOptions(boolean, within(boolean).getByRole('option', { name: 'False', exact: true }));
     expect(boolean).toHaveDisplayValue('False');
+    await integrationStep('Review');
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
     const configured = invoke.mock.calls.find(([command]) => command === 'custom_integrations_configure')![1];
     expect(configured.values.settings).toEqual({ ack: false });
@@ -320,14 +369,17 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     const picker = screen.getByRole('combobox', { name: 'Saved integrations' });
     await userEvent.selectOptions(picker, 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Current A request' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     await userEvent.selectOptions(picker, 'other');
     await userEvent.selectOptions(picker, 'builder');
     expect(await screen.findByRole('button', { name: 'Cancel generation' })).toBeEnabled();
+    await integrationStep('Describe');
     expect(screen.getByRole('list', { name: 'Conversation' })).toHaveTextContent('Current A request');
     await userEvent.click(screen.getByRole('button', { name: 'Cancel generation' }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_builder_cancel', { jobId });
@@ -343,19 +395,24 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     const picker = screen.getByRole('combobox', { name: 'Saved integrations' });
     await userEvent.selectOptions(picker, 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Finish A in background' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     await userEvent.selectOptions(picker, 'other');
     persisted = { ...record, draft: { ...definition, name: 'Finished A' }, builder: { messages: [{ role: 'assistant', content: 'Persisted A response' }], documents: [], questions: [], job_id: jobId, status: 'completed', generation: 1 } };
     finish({ reply: 'Persisted A response', definition: persisted.draft, questions: [], record: persisted, job_id: jobId, status: 'completed' });
     await screen.findByRole('option', { name: 'Finished A — active' });
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Other API' })).toBeInTheDocument();
     expect(picker).toHaveValue('other');
     await userEvent.selectOptions(picker, 'builder');
+    await integrationStep('Review');
     expect(await screen.findByRole('heading', { name: 'Finished A' })).toBeInTheDocument();
+    await integrationStep('Describe');
     expect(screen.getByRole('list', { name: 'Conversation' })).toHaveTextContent('Persisted A response');
   });
   it('discovers a background-created record from running native record_id without replacing the visible integration', async () => {
@@ -374,16 +431,20 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Other API — active' });
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Create a new API agent' } });
     await userEvent.click(screen.getByRole('button', { name: 'Generate draft' }));
     const picker = screen.getByRole('combobox', { name: 'Saved integrations' });
     await userEvent.selectOptions(picker, 'other');
     await screen.findByRole('option', { name: 'New API Draft — inactive' }, { timeout: 3000 });
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Other API' })).toBeInTheDocument();
     expect(picker).toHaveValue('other');
     await userEvent.selectOptions(picker, 'created');
     expect(await screen.findByRole('button', { name: 'Cancel generation' })).toBeEnabled();
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'New API Draft' })).toBeInTheDocument();
   });
   it('keeps cleanup pending recoverable across pending metadata, cancellation and reopening until authoritative termination', async () => {
@@ -406,9 +467,11 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
       return baseInvoke(command);
     });
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     await screen.findByRole('option', { name: 'Builder API — active' });
     const picker = screen.getByRole('combobox', { name: 'Saved integrations' });
     await userEvent.selectOptions(picker, 'builder');
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Request or revision'), { target: { value: 'Improve metadata' } });
     await userEvent.click(screen.getByRole('button', { name: 'Revise draft' }));
     expect(await screen.findByRole('button', { name: 'Cancel generation' })).toBeEnabled();
@@ -426,11 +489,13 @@ describe('issue #27 persistent metadata builder UI (synthetic IPC)', () => {
     terminal = true;
     expect(await screen.findByText(/Generation cancelled.*no remote rollback/i, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel generation' })).not.toBeInTheDocument();
+    await integrationStep('Review');
     expect(screen.getByRole('heading', { name: 'Builder API' })).toBeInTheDocument();
   });
   it('keeps deterministic catalog import separate from configured-model generation', async () => {
     invoke.mockImplementation(command => command === 'custom_integrations_import' ? Promise.resolve({ reply: 'Catalog imported', definition, questions: [] }) : baseInvoke(command));
     render(<CustomIntegrationsSettingsTab />);
+    await integrationStep('Describe');
     fireEvent.change(screen.getByLabelText('Paste documentation'), { target: { value: 'openapi: 3.1.0\npaths: {}' } });
     await userEvent.click(screen.getByRole('button', { name: 'Import catalog' }));
     expect(invoke).toHaveBeenCalledWith('custom_integrations_import', { documents: [{ name: 'Pasted documentation', text: 'openapi: 3.1.0\npaths: {}' }] });

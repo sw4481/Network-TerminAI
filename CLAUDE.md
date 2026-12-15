@@ -81,6 +81,20 @@ Settings are primarily managed in the app. `.env.example` contains public placeh
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for `sw4481/Network-TerminAI`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the five default triage labels; nightly labels remain separate. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `GLOSSARY.md` and `docs/adr/`, created lazily. See `docs/agents/domain.md`.
+
 ## Nightly Fixer Rules
 
 These rules apply to the unattended overnight fixer (branches `nightly/*`).

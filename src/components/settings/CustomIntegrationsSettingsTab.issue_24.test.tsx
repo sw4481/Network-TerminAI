@@ -5,6 +5,7 @@ import type { CustomIntegrationDefinition, CustomIntegrationRecord } from '../..
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep } from './customIntegrationTestNavigation';
 
 const definition: CustomIntegrationDefinition = {
   name: 'Example Native API', description: 'Synthetic strict catalog', instructions: '',
@@ -26,6 +27,7 @@ async function openSaved() {
   const view = render(<CustomIntegrationsSettingsTab />);
   await screen.findByRole('option', { name: new RegExp(`${definition.name} —`) });
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), record.id);
+  await integrationStep('Activate');
   return view;
 }
 beforeEach(() => {
@@ -57,6 +59,7 @@ describe('issue #24 custom integration Architect opt-in', () => {
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).toBeChecked());
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), '');
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Saved integrations' }), 'example');
+    await integrationStep('Activate');
     expect(screen.getByRole('checkbox', { name: 'Use in Network Architect' })).toBeChecked();
     view.unmount();
     await openSaved();

@@ -344,7 +344,7 @@ fn scalar(value: &Value) -> Result<String, String> {
         _ => Err("Parameter requires a bounded string, boolean or number".into()),
     }
 }
-fn schema(p: &Value) -> Value {
+pub(super) fn schema(p: &Value) -> Value {
     if p["schema"].is_object() {
         p["schema"].clone()
     } else {

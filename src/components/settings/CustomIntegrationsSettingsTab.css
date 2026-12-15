@@ -6,6 +6,9 @@
   border-radius: 4px; background: var(--surface-terminal); color: var(--text-primary); font: inherit;
 }
 .custom-integration-fields textarea { resize: vertical; }
+.custom-integrations-tab input::placeholder, .custom-integrations-tab textarea::placeholder { color: var(--text-secondary); opacity: 1; }
+.custom-integrations-tab input, .custom-integrations-tab textarea { caret-color: var(--focus-ring); }
+.custom-integrations-tab ::selection { background: var(--surface-selected); color: var(--text-primary); }
 .custom-integration-fields input[type='checkbox'] { width: 16px; height: 16px; }
 .custom-integration-fields legend { max-width: 100%; color: var(--text-primary); font-weight: 600; }
 .custom-integration-fields button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -33,4 +36,90 @@
 .custom-integration-coverage { padding: .75rem; border: 1px solid var(--border-default); border-radius: 4px; }
 .custom-integrations-tab .ise-actions { flex-wrap: wrap; gap: .75rem; }
 .custom-integrations-tab .ise-checkbox-label { display: flex; gap: .5rem; margin-block: 1rem; }
-@media (max-width: 600px) { .custom-integrations-tab { padding: 1rem; } }
+.custom-integrations-tab { box-sizing: border-box; width: 100%; padding: 1rem; font-size: .875rem; }
+.custom-integrations-tab [hidden] { display: none !important; }
+.custom-integrations-tab .ise-header { margin-bottom: .75rem; }
+.custom-integrations-tab .ise-header h2 { font-size: 1.3rem; margin-bottom: .35rem; }
+.custom-integrations-tab .ise-subtitle { margin: 0; font-size: .9rem; line-height: 1.5; max-width: 65ch; }
+.custom-integrations-tab p { line-height: 1.5; max-width: 72ch; }
+.custom-integrations-tab small, .ci-hint { color: var(--text-secondary); font-size: .8rem; line-height: 1.5; }
+.custom-integrations-tab .ise-btn-secondary { color: var(--text-secondary); }
+.custom-integrations-tab button { transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.custom-integration-picker { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1rem; margin-block: 1rem; color: var(--text-secondary); font-size: .8rem; }
+.custom-integration-picker select { flex: 1; min-width: 12rem; font-size: .85rem; }
+.ci-reference { margin: .5rem 0; color: var(--text-secondary); font-size: .8rem; }
+.ci-reference > summary { cursor: pointer; width: fit-content; }
+.ci-reference[open] { padding-block: .5rem; }
+.ci-stepper { margin-block: 1rem 1.5rem; border-bottom: 1px solid var(--border-default); }
+.ci-stepper ol { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .25rem; list-style: none; padding: 0; margin: 0; }
+.ci-stepper li { min-width: 0; }
+.ci-stepper button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem; width: 100%; min-height: 58px; padding: .4rem .2rem; border: 0; border-radius: 4px 4px 0 0; color: var(--text-secondary); background: transparent; font: inherit; font-size: .8rem; cursor: pointer; }
+.ci-stepper button > span:last-child { white-space: nowrap; }
+.ci-stepper button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.ci-stepper button:disabled { cursor: not-allowed; opacity: .55; }
+.ci-stepper button[aria-current='step'] { color: var(--text-primary); font-weight: 600; background: var(--surface-2); }
+.ci-step-number { display: grid; place-items: center; flex: 0 0 24px; width: 24px; min-width: 24px; height: 24px; box-sizing: border-box; border: 1px solid var(--border-default); border-radius: 50%; font-variant-numeric: tabular-nums; }
+.ci-stepper button[aria-current='step'] .ci-step-number { color: var(--text-on-strong-accent); background: var(--integration-primary); border-color: var(--integration-primary); }
+.custom-integrations-tab .ci-step-panel { margin-bottom: .5rem; min-width: 0; }
+.custom-integrations-tab .ci-step-panel > h3 { margin: 0 0 .5rem; font-size: 1.1rem; }
+.custom-integrations-tab [data-step-title]:focus { outline: none; }
+.custom-integrations-tab .custom-integration-fields { gap: .75rem; }
+.custom-integration-fields > .ci-disclosure { margin: 0; padding-block: .25rem; }
+.custom-integration-fields > .ci-disclosure > summary { padding-block: .25rem; }
+.custom-integrations-tab .ise-header { margin-bottom: .5rem; }
+.custom-integration-picker { margin-block: .6rem; }
+.ci-stepper { margin-block: .75rem 1.1rem; }
+.ci-build-actions { padding-inline: .25rem; }
+.ci-step-intro { margin: 0 0 1.25rem; color: var(--text-secondary); font-size: .9rem; }
+.ci-disclosure { margin-block: .75rem; padding-block: .5rem; border-top: 1px solid var(--border-default); min-width: 0; }
+.ci-disclosure > summary, .ci-import > summary { cursor: pointer; color: var(--text-secondary); font-size: .8rem; padding-block: .35rem; }
+.ci-disclosure[open] > summary { margin-bottom: .75rem; color: var(--text-primary); }
+.ci-disclosure > p, .ci-disclosure > small { color: var(--text-secondary); }
+.ci-disclosure label { margin-block: .75rem; }
+.ci-import { margin-right: auto; max-width: 100%; }
+.ci-import p { font-size: .8rem; max-width: 44ch; }
+.custom-integrations-tab .custom-integration-pages { justify-content: flex-end; }
+.ci-step-actions { position: sticky; bottom: -1rem; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1rem; padding-block: .8rem; border-top: 1px solid var(--border-default); background: var(--surface-1); }
+.ci-step-actions > button:first-child { margin-right: auto; }
+.ci-step-actions > p { flex-basis: 100%; }
+.ci-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .75rem; border: 1px solid var(--border-default); border-radius: 4px; color: var(--text-primary); background: var(--surface-2); font-size: .85rem; }
+.ci-feedback-error { border-color: var(--status-error); }
+.ci-feedback-warning { border-color: var(--status-warning); }
+.ci-feedback p { margin: 0; }
+.custom-integrations-tab > .ci-feedback { margin-block: .6rem; padding: .6rem; }
+.custom-integrations-tab .ci-agent-name { margin: .75rem 0 .35rem; font-size: 1rem; }
+.ci-installed { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin-block: .75rem; padding-block: .75rem; border-block: 1px solid var(--border-default); font-size: .8rem; }
+.ci-installed span { color: var(--text-secondary); flex: 1; }
+.ci-installed button { padding: .4rem .6rem; font-size: .8rem; }
+.ci-endpoint { padding-bottom: 1rem; border-bottom: 1px solid var(--border-default); }
+.ci-test-request { padding: 1rem; border: 1px solid var(--border-default); border-radius: 4px; }
+.ci-field-label { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.ci-required { display: inline-block; width: fit-content; padding: .1rem .4rem; border: 1px solid var(--status-warning); border-radius: 3px; color: var(--status-warning); font-size: .7rem; font-weight: 600; line-height: 1.35; vertical-align: middle; }
+.ci-initial-read { padding: .85rem; border: 1px solid var(--border-default); border-radius: 4px; margin-block: 1rem; }
+.ci-initial-read legend { padding-inline: .35rem; }
+.ci-initial-read p { margin: .25rem 0 .5rem; }
+#custom-connection-requirements { margin-block: .75rem; }
+#custom-connection-requirements ul { margin: .5rem 0 0; padding-left: 1.25rem; }
+.ci-save-reason { font-size: .8rem; color: var(--text-secondary); margin: .25rem 0; }
+.ci-test-outcome { margin-block: 1rem; padding: 1rem; border: 1px solid var(--border-default); border-radius: 4px; background: var(--surface-2); scroll-margin-block: 5rem; }
+.ci-test-outcome-passed { border-color: var(--status-success); }
+.ci-test-outcome-failed { border-color: var(--status-error); }
+.ci-test-outcome h4 { margin: 0 0 .6rem; font-size: 1rem; }
+.ci-test-outcome p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: .6rem; }
+.custom-integrations-tab .custom-integration-operations { list-style: none; padding-left: 0; border-block: 1px solid var(--border-default); }
+.custom-integrations-tab .custom-integration-operations > li { padding: .8rem .25rem; }
+.custom-integrations-tab .custom-integration-operations > li + li { border-top: 1px solid var(--border-default); }
+.ci-operation-heading { display: grid; gap: .35rem; }
+.ci-operation-heading code { font-size: .85rem; font-weight: 600; }
+.ci-operation-heading span { color: var(--text-secondary); font-size: .85rem; line-height: 1.4; }
+.custom-integrations-tab .ci-operation-state { margin: .35rem 0; font-size: .75rem; color: var(--text-secondary); }
+.ci-operation-details > summary { cursor: pointer; color: var(--text-secondary); font-size: .75rem; }
+.ci-operation-details[open] > summary { margin-bottom: .75rem; }
+.ci-operation-details .custom-integration-auth-choice select { margin-top: .35rem; }
+@media (max-width: 600px) {
+  .custom-integrations-tab { padding: .75rem; }
+  .ci-stepper button { flex-direction: column; justify-content: center; gap: .4rem; font-size: .75rem; }
+  .ci-stepper { margin-block: .75rem 1.25rem; }
+  .ci-step-actions button { padding: .6rem .8rem; font-size: .8rem; }
+}
+@media (prefers-reduced-motion: reduce) { .custom-integrations-tab button { transition: none; } }

@@ -21,6 +21,7 @@ pub struct ImportedSources {
     pub definition: Value,
 }
 pub struct PublicSources {
+    policy: Option<Arc<super::discovery::NetworkPolicy>>,
     #[cfg(test)]
     fixture: Option<FixtureNetwork>,
 }
@@ -47,8 +48,19 @@ pub(super) fn pending_with_cache(inputs: &[Value], trusted: &[Value]) -> Vec<Val
             json!({"name":format!("Public source {}",index+1),"text":"","original_url":uri,"source_collection_error":error,"source_provenance":[{"kind":"primary","original_url":uri,"source_uri":uri,"status":"requested","error":error}]})
         }else{json!({"name":input["name"].as_str().unwrap_or("Uploaded source"),"text":input["text"].as_str().unwrap_or("")})};
         if input["kind"]=="prose"{document["kind"]=json!("prose");}
+        if input["kind"]=="discover"{document["kind"]=json!("discover");}
         document
     }).collect()
+}
+pub(super) fn primary_input_count(documents: &[Value], trusted: &[Value]) -> usize {
+    documents
+        .iter()
+        .filter(|input| {
+            !(input["kind"] == "discovery"
+                && input.get("url").is_none()
+                && trusted.iter().any(|snapshot| snapshot == *input))
+        })
+        .count()
 }
 pub(super) fn collection_error(documents: &[Value]) -> Option<String> {
     let errors = documents
@@ -72,6 +84,7 @@ impl Default for PublicSources {
 impl PublicSources {
     pub fn new() -> Self {
         Self {
+            policy: None,
             #[cfg(test)]
             fixture: None,
         }
@@ -79,8 +92,13 @@ impl PublicSources {
     #[cfg(test)]
     pub(crate) fn fixture(network: FixtureNetwork) -> Self {
         Self {
+            policy: None,
             fixture: Some(network),
         }
+    }
+    pub(super) fn with_policy(mut self, policy: super::discovery::NetworkPolicy) -> Self {
+        self.policy = Some(Arc::new(policy));
+        self
     }
 
     pub async fn import(
@@ -111,16 +129,67 @@ impl PublicSources {
         progress: Option<Progress>,
         trusted: &[Value],
     ) -> Result<Vec<Value>, String> {
-        if documents.is_empty() || documents.len() > 16 {
+        self.collect_inner(documents, cancelled, progress, trusted, None, None)
+            .await
+    }
+    pub(super) async fn collect_for_builder(
+        &self,
+        documents: Vec<Value>,
+        owner: &super::Job,
+        progress: Option<Progress>,
+        trusted: &[Value],
+        snapshots: &mut Vec<Value>,
+    ) -> Result<Vec<Value>, String> {
+        self.collect_inner(
+            documents,
+            &owner.cancelled,
+            progress,
+            trusted,
+            Some(owner),
+            Some(snapshots),
+        )
+        .await
+    }
+    async fn collect_inner(
+        &self,
+        documents: Vec<Value>,
+        cancelled: &AtomicBool,
+        progress: Option<Progress>,
+        trusted: &[Value],
+        owner: Option<&super::Job>,
+        mut snapshots: Option<&mut Vec<Value>>,
+    ) -> Result<Vec<Value>, String> {
+        if documents.is_empty()
+            || documents.len() > 24
+            || primary_input_count(&documents, trusted) > 16
+        {
             return Err("Supply 1–16 primary structured sources; coverage is incomplete".into());
         }
+        let discovering = owner.is_some() && documents.iter().any(|d| d["kind"] == "discover");
+        let deadline = Instant::now()
+            + if discovering {
+                super::discovery::DEADLINE
+            } else {
+                COLLECTION_TIME
+            };
         let mut output = Vec::new();
         let mut decoded = 0usize;
-        let started = Instant::now();
+        let mut decisions = 0usize;
+        let mut visited = std::collections::HashSet::<String>::new();
+        let mut visited_ids = Vec::<String>::new();
         let mut counted_references = std::collections::HashSet::new();
-        for (index, input) in documents.into_iter().enumerate() {
+        let mut queue = documents
+            .into_iter()
+            .enumerate()
+            .map(|(index, input)| (index, input, true))
+            .collect::<std::collections::VecDeque<_>>();
+        while let Some((index, input, explicit_seed)) = queue.pop_front() {
             if input.get("url").is_none() && trusted.iter().any(|snapshot| snapshot == &input) {
-                decoded = decoded.saturating_add(input["text"].as_str().map_or(0, str::len));
+                decoded = decoded.saturating_add(if input["kind"] == "discovery" {
+                    input["raw_bytes"].as_u64().unwrap_or(0) as usize
+                } else {
+                    input["text"].as_str().map_or(0, str::len)
+                });
                 for reference in input["reference_documents"]
                     .as_array()
                     .into_iter()
@@ -187,14 +256,15 @@ impl PublicSources {
                         cancelled,
                         &mut decoded,
                         &mut provenance,
-                        started,
-                        "primary",
-                        input["kind"] == "prose",
+                        deadline,
+                        SourceKind::Primary(explicit_seed),
+                        input["kind"] == "prose"
+                            || (input["kind"] == "discover" && owner.is_some()),
                     );
                     tokio::select! {
                         biased;
                         _=cancelled_signal(cancelled)=>Err("Public source collection cancelled; coverage is incomplete".into()),
-                        result=tokio::time::timeout_at(tokio::time::Instant::from_std(started+COLLECTION_TIME),fetched)=>result.unwrap_or_else(|_|Err("Public source collection exceeded 30 seconds; coverage is incomplete".into())),
+                        result=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),fetched)=>result.unwrap_or_else(|_|Err("Public source collection exceeded its time limit; coverage is incomplete".into())),
                     }
                 }
                 Ok(_) => Err("Public source collection cancelled; coverage is incomplete".into()),
@@ -219,7 +289,109 @@ impl PublicSources {
             if input["kind"] == "prose" {
                 doc["kind"] = json!("prose");
             }
+            if input["kind"] == "discover" {
+                doc["kind"] = json!("discover");
+                if let Some(owner) = owner.filter(|_| doc["source_collection_error"].is_null()) {
+                    let text = doc["text"].as_str().unwrap_or("").to_owned();
+                    match super::discovery::structured(&text) {
+                        Ok(true) => {
+                            doc.as_object_mut().unwrap().remove("kind");
+                            doc["discovered_contract"] = json!(true);
+                        }
+                        Ok(false) => {
+                            let uri = doc["source_uri"].as_str().unwrap_or("").to_owned();
+                            visited.insert(uri.clone());
+                            let page = super::discovery::navigation(
+                                &text,
+                                &uri,
+                                doc["hash"].as_str().unwrap_or(""),
+                                &visited,
+                                self.policy.as_deref(),
+                            );
+                            match page {
+                                Ok(mut page) => {
+                                    page["name"] = json!(format!(
+                                        "Discovered documentation {}",
+                                        visited_ids.len() + 1
+                                    ));
+                                    page["original_url"] = doc["original_url"].clone();
+                                    page["raw_bytes"] = json!(text.len());
+                                    page["snapshot_kind"] =
+                                        json!("bounded_navigation_not_exact_replay");
+                                    for event in doc["source_provenance"]
+                                        .as_array_mut()
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        event["kind"] = json!("discovery");
+                                    }
+                                    page["source_provenance"] = doc["source_provenance"].clone();
+                                    visited_ids
+                                        .push(page["source_id"].as_str().unwrap().to_owned());
+                                    output.push(page);
+                                    if let Some(saved) = snapshots.as_deref_mut() {
+                                        *saved = output.clone();
+                                    }
+                                    let decision = if decisions >= super::discovery::MAX_DECISIONS {
+                                        Err("Documentation discovery reached eight model decisions; supply a complete specification. Coverage is incomplete".into())
+                                    } else {
+                                        decisions += 1;
+                                        if let Some(progress) = &progress {
+                                            progress(
+                                                json!({"stage":"discovering_documents","decisions":decisions,"primary_documents":output.iter().filter(|d|d["evidence_kind"]!="navigation_only").count(),"decoded_bytes":decoded}),
+                                            );
+                                        }
+                                        super::discovery::decide(
+                                            owner,
+                                            output.last().unwrap(),
+                                            &visited_ids,
+                                            deadline,
+                                        )
+                                        .await
+                                    };
+                                    let last = output.last_mut().unwrap();
+                                    match decision {
+                                        Ok(decision) => {
+                                            last["discovery_decision"] = decision.clone();
+                                            if decision["action"] == "follow" {
+                                                let target = last["links"]
+                                                    .as_array()
+                                                    .unwrap()
+                                                    .iter()
+                                                    .find(|link| {
+                                                        link["link_id"] == decision["link_id"]
+                                                    })
+                                                    .unwrap()["url"]
+                                                    .clone();
+                                                queue.push_front((
+                                                    index,
+                                                    json!({"url":target,"kind":"discover"}),
+                                                    false,
+                                                ));
+                                            } else {
+                                                last["discovery_questions"] =
+                                                    decision["questions"].clone();
+                                                source_error(last,"Documentation discovery stopped without a complete OpenAPI/Swagger specification; coverage is incomplete");
+                                            }
+                                        }
+                                        Err(error) => source_error(last, &error),
+                                    }
+                                    if let Some(saved) = snapshots.as_deref_mut() {
+                                        *saved = output.clone();
+                                    }
+                                    continue;
+                                }
+                                Err(error) => source_error(&mut doc, &error),
+                            }
+                        }
+                        Err(error) => source_error(&mut doc, &error),
+                    }
+                }
+            }
             output.push(doc);
+            if let Some(saved) = snapshots.as_deref_mut() {
+                *saved = output.clone();
+            }
             if let Some(progress) = &progress {
                 progress(
                     json!({"primary_documents":output.len(),"reference_documents":0,"decoded_bytes":decoded}),
@@ -230,7 +402,7 @@ impl PublicSources {
             &mut output,
             cancelled,
             &mut decoded,
-            started,
+            deadline,
             progress.as_ref(),
         )
         .await;
@@ -241,7 +413,7 @@ impl PublicSources {
         documents: &mut [Value],
         cancelled: &AtomicBool,
         decoded: &mut usize,
-        started: Instant,
+        deadline: Instant,
         progress: Option<&Progress>,
     ) {
         use super::super::importer::{reference_location, reference_targets};
@@ -290,7 +462,10 @@ impl PublicSources {
             }
         }
         for (owner, doc) in documents.iter_mut().enumerate() {
-            if doc["source_collection_error"].is_string() || doc["kind"] == "prose" {
+            if doc["source_collection_error"].is_string()
+                || doc["kind"] == "prose"
+                || doc["kind"] == "discovery"
+            {
                 continue;
             }
             let text = doc["text"].as_str().unwrap_or("").to_owned();
@@ -334,7 +509,7 @@ impl PublicSources {
                 );
                 break;
             }
-            if started.elapsed() > COLLECTION_TIME {
+            if Instant::now() > deadline {
                 source_error(
                     &mut documents[scan.owner],
                     "Public reference time limit reached; coverage is incomplete",
@@ -393,11 +568,11 @@ impl PublicSources {
                         cancelled,
                         decoded,
                         &mut events,
-                        started,
-                        "reference",
+                        deadline,
+                        SourceKind::Reference,
                         false,
                     );
-                    let result = tokio::select! {biased;_=cancelled_signal(cancelled)=>Err("Public reference collection cancelled; coverage is incomplete".into()),result=tokio::time::timeout_at(tokio::time::Instant::from_std(started+COLLECTION_TIME),fetched)=>result.unwrap_or_else(|_|Err("Public reference collection exceeded 30 seconds; coverage is incomplete".into()))};
+                    let result = tokio::select! {biased;_=cancelled_signal(cancelled)=>Err("Public reference collection cancelled; coverage is incomplete".into()),result=tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),fetched)=>result.unwrap_or_else(|_|Err("Public reference collection exceeded 30 seconds; coverage is incomplete".into()))};
                     match result {
                         Ok(loaded) => {
                             let text = loaded.text.clone();
@@ -475,7 +650,7 @@ impl PublicSources {
         }
         if let Some(first) = documents
             .iter_mut()
-            .find(|document| document["kind"] != "prose")
+            .find(|document| document["kind"] != "prose" && document["kind"] != "discovery")
         {
             if !references.is_empty() {
                 first["reference_documents"] = json!(references);
@@ -535,8 +710,8 @@ impl PublicSources {
         cancelled: &AtomicBool,
         decoded: &mut usize,
         provenance: &mut Vec<Value>,
-        started: Instant,
-        kind: &str,
+        deadline: Instant,
+        kind: SourceKind,
         allow_prose: bool,
     ) -> Result<Loaded, String> {
         let original = url.to_string();
@@ -545,7 +720,7 @@ impl PublicSources {
             if cancelled.load(Ordering::Acquire) {
                 return Err("Public source collection cancelled; coverage is incomplete".into());
             }
-            if started.elapsed() > COLLECTION_TIME {
+            if Instant::now() > deadline {
                 return Err(
                     "Public source collection time limit reached; coverage is incomplete".into(),
                 );
@@ -554,7 +729,10 @@ impl PublicSources {
                 return Err("Public source redirect loop; coverage is incomplete".into());
             }
             checked_url(url.as_str())?;
-            provenance.push(json!({"kind":kind,"original_url":original,"source_uri":url.as_str(),"status":"requested","redirects":redirects}));
+            if let Some(policy) = &self.policy {
+                policy.authorize(&url, matches!(kind, SourceKind::Primary(true)) && hop == 0)?;
+            }
+            provenance.push(json!({"kind":if matches!(kind,SourceKind::Reference) {"reference"} else {"primary"},"original_url":original,"source_uri":url.as_str(),"status":"requested","redirects":redirects}));
             let event = provenance.len() - 1;
             let pins = self.resolve(&url).await?;
             let dial = pins.clone();
@@ -598,6 +776,9 @@ impl PublicSources {
             let client = builder
                 .build()
                 .map_err(|_| "Could not initialize isolated public HTTPS transport")?;
+            if let Some(policy) = &self.policy {
+                policy.authorize(&url, matches!(kind, SourceKind::Primary(true)) && hop == 0)?;
+            }
             let mut response=client.get(url.clone()).header(reqwest::header::ACCEPT,"application/json, application/yaml, text/yaml, text/plain;q=0.9").send().await.map_err(|_|"Public HTTPS connection/TLS validation failed; export and upload the structured specification instead")?;
             let peer = response
                 .remote_addr()
@@ -679,6 +860,11 @@ impl PublicSources {
         }
         Err("Public source redirect limit reached; coverage is incomplete".into())
     }
+}
+#[derive(Clone, Copy)]
+enum SourceKind {
+    Primary(bool),
+    Reference,
 }
 struct Loaded {
     uri: String,
@@ -769,7 +955,7 @@ pub fn safe_url_label(raw: &str) -> String {
         _ => "Unsupported public source URL".into(),
     }
 }
-fn checked_url(raw: &str) -> Result<url::Url, String> {
+pub(super) fn checked_url(raw: &str) -> Result<url::Url, String> {
     let error="Use a credential-free, query-free, fragment-free public HTTPS specification URL; export/upload authenticated or signed/parameterized documents instead";
     if raw.len() > 2048
         || raw

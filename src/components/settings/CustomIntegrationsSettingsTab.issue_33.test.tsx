@@ -6,6 +6,7 @@ import type { CustomIntegrationDefinition } from '../../lib/customIntegrations';
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep } from './customIntegrationTestNavigation';
 
 it('issue #33 distinguishes draft connection saves from revocation of the installed connection (mounted IPC seam)', async () => {
   const active: CustomIntegrationDefinition = {
@@ -25,6 +26,7 @@ it('issue #33 distinguishes draft connection saves from revocation of the instal
   render(<CustomIntegrationsSettingsTab />);
   await screen.findByRole('option', { name: 'Connection Copy API — active' });
   await userEvent.selectOptions(screen.getByLabelText('Saved integrations'), 'copy');
+  await integrationStep('Connect');
   const connection = within(screen.getByRole('region', { name: 'Draft connection settings' }));
   expect(connection.getByText(/Saving draft connection\/security changes does not replace the installed connection/)).toHaveTextContent(/Test the draft and explicitly activate it/);
   expect(connection.getByText(/Clearing credentials, vault locking, rotation, or disabling can still revoke execution/)).toBeInTheDocument();

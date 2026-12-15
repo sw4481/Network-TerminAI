@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import CustomIntegrationsSettingsTab from './CustomIntegrationsSettingsTab';
+import { integrationStep } from './customIntegrationTestNavigation';
 import type { CustomIntegrationDefinition, CustomIntegrationRecord } from '../../lib/customIntegrations';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -34,6 +35,8 @@ describe('Custom Integrations UI seam (mock IPC)', () => {
   it('builds and refines a complete inactive catalog from conversation and pasted docs', async () => {
     render(<CustomIntegrationsSettingsTab />);
     const user = userEvent.setup();
+    await integrationStep('Describe');
+    await user.selectOptions(screen.getByLabelText('Documentation URL format'), 'structured');
     await user.type(screen.getByLabelText('Request or revision'), 'Connect all device APIs');
     await user.type(screen.getByLabelText('Documentation URL'), 'https://docs.example.test/openapi.json');
     await user.type(screen.getByLabelText('Paste documentation'), 'Example API docs');
@@ -44,15 +47,19 @@ describe('Custom Integrations UI seam (mock IPC)', () => {
       history: [], current: null, id: null, jobId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
     });
     expect(screen.getByText('2 documented operations')).toBeInTheDocument();
-    expect(screen.getByText('GET /devices')).toBeInTheDocument();
-    expect(screen.getByText('DELETE /devices/{id}')).toBeInTheDocument();
+    const operations = within(screen.getByRole('list', { name: 'Documented operations' }));
+    expect(operations.getByText('GET /devices')).toBeInTheDocument();
+    expect(operations.getByText('DELETE /devices/{id}')).toBeInTheDocument();
     expect(screen.getByText('uploaded-api.json')).toBeInTheDocument();
     expect(screen.getByText('External references need review.')).toBeInTheDocument();
     expect(screen.getByText('Is this the right API?')).toBeInTheDocument();
+    await integrationStep('Connect');
     expect(screen.queryByLabelText('API key')).not.toBeInTheDocument();
     expect(screen.getByText(/Save this imported draft.*native authentication choices/i)).toBeInTheDocument();
     expect(screen.getByLabelText('Tenant')).toBeRequired();
+    await integrationStep('Activate');
     expect(screen.getByRole('button', { name: 'Activate' })).toBeDisabled();
+    await integrationStep('Describe');
     await user.type(screen.getByLabelText('Request or revision'), 'Use the regional API');
     await user.click(screen.getByRole('button', { name: 'Revise draft' }));
     await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'custom_integrations_build').at(-1)).toEqual(['custom_integrations_build', expect.objectContaining({

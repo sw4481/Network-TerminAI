@@ -7,6 +7,11 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "custom_integrations_discovery.rs"]
+mod discovery;
+#[cfg(test)]
+#[path = "custom_integrations_discovery_tests.rs"]
+mod discovery_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_30_tests.rs"]
 mod issue_30_tests;
@@ -575,7 +580,13 @@ fn digest(value: &Value) -> Result<String, String> {
 /// Presentation and explicit native review do not change source provenance.
 fn source_catalog_digest(definition: &Value) -> Result<String, String> {
     let mut source = definition.clone();
-    for key in ["name", "description", "instructions", "test_operation"] {
+    for key in [
+        "name",
+        "description",
+        "instructions",
+        "test_operation",
+        "endpoint_binding",
+    ] {
         source
             .as_object_mut()
             .ok_or("Invalid canonical source")?
@@ -662,7 +673,7 @@ fn claim_sources(
     jobs: Arc<Jobs>,
 ) -> Result<SourceStage, String> {
     if inputs.is_empty()
-        || inputs.len() > 16
+        || inputs.len() > 24
         || inputs
             .iter()
             .filter_map(|d| d["text"].as_str())
@@ -713,6 +724,9 @@ fn claim_sources(
             .and_then(|(s, _)| s.record.builder.clone())
             .unwrap_or(json!({}));
         let trusted = builder["documents"].as_array().cloned().unwrap_or_default();
+        if public_sources::primary_input_count(inputs, &trusted) > 16 {
+            return Err("Supply 1–16 primary sources; native navigation evidence does not expand the request budget".into());
+        }
         let pending = public_sources::pending_with_cache(inputs, &trusted);
         let mut messages = builder["messages"]
             .as_array()
@@ -873,6 +887,7 @@ struct Snapshot {
     params: Value,
     error: Option<String>,
     source_questions: Option<Vec<Value>>,
+    candidate: Option<Value>,
 }
 fn begin(
     rt: &Runtime,
@@ -913,7 +928,8 @@ fn begin(
     } else {
         documents
     };
-    if docs.len() > 16
+    if docs.len() > 24
+        || docs.iter().filter(|d| d["kind"] != "discovery").count() > 16
         || docs
             .iter()
             .filter_map(|d| d["text"].as_str())
@@ -943,10 +959,29 @@ fn begin(
         save_cancelled(rt, previous, job, owner, message, docs, messages)?;
         return Ok(Prepared::Cancelled);
     }
-    let outstanding_questions = previous_builder["questions"]
+    let discovery_turn = docs.iter().any(|d| {
+        d["kind"] == "discovery" || d["kind"] == "discover" || d["discovered_contract"] == true
+    });
+    let mut outstanding_questions = previous_builder["questions"]
         .as_array()
         .cloned()
         .unwrap_or_default();
+    if discovery_turn {
+        outstanding_questions = docs
+            .iter()
+            .flat_map(|d| {
+                d["discovery_questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+            })
+            .take(20)
+            .collect();
+        if public_sources::collection_error(&docs).is_some() && outstanding_questions.is_empty() {
+            outstanding_questions.push(json!("Please supply a complete public OpenAPI/Swagger specification or export; documentation discovery is incomplete."));
+        }
+    }
     let current=previous.as_ref().map(|(s,_)|json!({"name":s.record.draft["name"],"description":s.record.draft["description"].as_str().unwrap_or(""),"instructions":s.record.draft["instructions"].as_str().unwrap_or(""),"fields":[],"questions":outstanding_questions}));
     let mut error = public_sources::collection_error(&docs).or_else(|| prose::attempt_error(&docs));
     let documents_digest = digest(&json!(docs))?;
@@ -968,7 +1003,12 @@ fn begin(
     } else if docs.is_empty() {
         placeholder()
     } else {
-        match import_openapi_documents(&docs) {
+        let contracts = docs
+            .iter()
+            .filter(|d| d["kind"] != "discovery")
+            .cloned()
+            .collect::<Vec<_>>();
+        match import_openapi_documents(&contracts) {
             Ok(d) => d,
             Err(e) => {
                 error = Some(e);
@@ -986,6 +1026,9 @@ fn begin(
             .any(|d| d.get("source_uri").is_some() || d.get("original_url").is_some())
     {
         error.get_or_insert_with(||"Public source/reference snapshot is incomplete; inspect native source diagnostics and explicitly refetch or upload a complete specification.".into());
+    }
+    if discovery_turn && error.is_none() {
+        canonical["endpoint_binding_required"] = json!(true);
     }
     let catalog_name = canonical["name"].clone();
     let catalog_description = canonical["description"].clone();
@@ -1015,7 +1058,9 @@ fn begin(
     } else {
         (Runtime::empty(), None)
     };
-    if error.is_none() {
+    // Discovery RPCs have already run: publish no candidate until their owner is reaped.
+    let candidate = (discovery_turn && error.is_none()).then(|| canonical.clone());
+    if error.is_none() && candidate.is_none() {
         stored.record.draft = canonical.clone();
         stored.record.revision += 1;
         stored.tested = None;
@@ -1035,12 +1080,12 @@ fn begin(
             .checked_add(1)
             .ok_or("Builder generation exhausted")?
     };
-    let canonical_documents_digest = if error.is_none() {
+    let canonical_documents_digest = if error.is_none() && candidate.is_none() {
         json!(documents_digest)
     } else {
         previous_builder["canonical_documents_digest"].clone()
     };
-    let canonical_catalog_digest = if error.is_none() {
+    let canonical_catalog_digest = if error.is_none() && candidate.is_none() {
         json!(source_catalog_digest(&canonical)?)
     } else {
         previous_builder["canonical_catalog_digest"].clone()
@@ -1128,10 +1173,11 @@ fn begin(
         revision: stored.record.revision,
         generation: stored.generation,
         job_generation,
-        digest: catalog_digest,
+        digest: digest(&stored.record.draft)?,
         params,
         error,
         source_questions,
+        candidate,
     }))
 }
 
@@ -1271,6 +1317,9 @@ fn apply(
     {
         return Err("Builder result is obsolete; newer draft/configuration was preserved".into());
     }
+    if let Some(candidate) = &snapshot.candidate {
+        stored.record.draft = candidate.clone();
+    }
     let hints = metadata["fields"]
         .as_array()
         .filter(|a| a.len() <= 256)
@@ -1352,6 +1401,12 @@ fn apply(
     validate_definition(&stored.record.draft)?;
     stored.record.revision += 1;
     stored.tested = None;
+    if snapshot.candidate.is_some() {
+        let source_digest = source_catalog_digest(&stored.record.draft)?;
+        let builder = stored.record.builder.as_mut().unwrap();
+        builder["canonical_documents_digest"] = json!(digest(&builder["documents"])?);
+        builder["canonical_catalog_digest"] = json!(source_digest);
+    }
     let builder = stored.record.builder.as_mut().unwrap();
     builder["questions"] = json!(questions);
     builder["status"] = json!("completed");
@@ -1549,12 +1604,26 @@ async fn build_inner(
             let progress: public_sources::Progress = Arc::new(move |value| {
                 progress_owner.control.lock().source_progress = Some(value);
             });
-            documents = match public_sources::PublicSources::for_controller(
-                &state.integration_builder_jobs,
-            )
-            .collect_with_cache(raw, &job.cancelled, Some(progress), &stage.trusted)
-            .await
-            {
+            let policy = discovery::NetworkPolicy::new(&raw, rt.clone());
+            let sources =
+                public_sources::PublicSources::for_controller(&state.integration_builder_jobs)
+                    .with_policy(policy);
+            let collected = if generate_model {
+                sources
+                    .collect_for_builder(
+                        raw,
+                        &job,
+                        Some(progress),
+                        &stage.trusted,
+                        &mut stage.inputs,
+                    )
+                    .await
+            } else {
+                sources
+                    .collect_with_cache(raw, &job.cancelled, Some(progress), &stage.trusted)
+                    .await
+            };
+            documents = match collected {
                 Ok(documents) => documents,
                 Err(error) => {
                     let mut failed = stage.inputs.clone();
@@ -1604,7 +1673,7 @@ async fn build_inner(
                                     if job.owner.supervisor().try_shutdown_permanently().is_err() {
                                         Err("Private extractor cleanup is unconfirmed; no extracted candidate was accepted. Retry after cleanup.".to_owned())
                                     } else {
-                                        let sources=documents.clone();let prior=stage.previous.as_ref().map(|(stored,_)|stored.record.draft.clone());
+                                        let sources=documents.iter().filter(|d|d["kind"]!="discovery").cloned().collect::<Vec<_>>();let prior=stage.previous.as_ref().map(|(stored,_)|stored.record.draft.clone());
                                         tokio::task::spawn_blocking(move||prose::ground(&sources,&context,result,prior.as_ref())).await.unwrap_or_else(|_|Err("Document evidence validation stopped".into()))
                                     }
                                 },
@@ -1950,17 +2019,7 @@ fn parameter_field(p: &Value) -> Option<Value> {
     {
         return None;
     }
-    let schema = if p["schema"].is_object() {
-        p["schema"].clone()
-    } else {
-        let mut s = json!({});
-        for k in ["type", "enum", "default"] {
-            if let Some(v) = p.get(k) {
-                s[k] = v.clone();
-            }
-        }
-        s
-    };
+    let schema = super::serialization::schema(p);
     let kind = schema["type"].as_str()?;
     if !["string", "integer", "number", "boolean"].contains(&kind)
         || schema["writeOnly"] == true

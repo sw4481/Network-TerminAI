@@ -23,6 +23,8 @@ mod issue_32_tests;
 mod auth;
 #[path = "custom_integrations_builder.rs"]
 pub mod builder;
+#[path = "custom_integrations_endpoint.rs"]
+mod endpoint;
 #[path = "custom_integrations_files.rs"]
 pub(crate) mod files;
 #[path = "custom_integrations_serialization.rs"]
@@ -146,6 +148,8 @@ struct NativeRequest {
     url: url::Url,
     body: Option<Zeroizing<Vec<u8>>>,
     content_type: Option<String>,
+    responses: Value,
+    response_media: Value,
     public_body: Value,
     serialized_body: Value,
     files: Vec<FileHandle>,
@@ -420,6 +424,10 @@ impl Runtime {
                 .is_some_and(|id| self.vault.lock.is_unlocked(id));
         record.authentication =
             auth::summary(&record.draft, &record.values, record.configured, unlocked);
+        record.authentication["endpoint_options"] = endpoint::options(&record.draft);
+        record.authentication["endpoint_binding_required"] =
+            json!(record.draft["endpoint_binding_required"] == true);
+        record.authentication["endpoint_binding_error"] = json!(endpoint::error(&record.draft));
         if stored.secret_id.is_some() {
             let previous = stored.credential_context.clone().or_else(|| {
                 record
@@ -629,6 +637,8 @@ impl Runtime {
             None => (Self::empty(), None),
         };
         if stored.record.builder.is_some()
+            || definition.get("endpoint_binding").is_some()
+            || definition["endpoint_binding_required"] == true
             || definition["operations"].as_array().is_some_and(|ops| {
                 ops.iter()
                     .any(|op| op.get("connection_test_without_arguments").is_some())
@@ -1206,6 +1216,45 @@ impl Runtime {
         Ok(origins)
     }
 
+    /// Documentation collection must never reuse a known product or token recipient,
+    /// including a candidate that has not replaced the installed connection yet.
+    pub(super) fn documentation_excluded_origins(&self) -> Result<HashSet<String>, String> {
+        let mut origins = HashSet::new();
+        for record in self.list()? {
+            let mut versions = vec![(&record.draft, &record.values, record.configured)];
+            if let Some(active) = record.active.as_ref() {
+                versions.push((active, &record.active_values, true));
+            }
+            for (definition, values, configured) in versions {
+                if let Some(url) = definition["endpoint_binding"]["api_base_url"]
+                    .as_str()
+                    .and_then(|text| url::Url::parse(text).ok())
+                {
+                    origins.insert(url.origin().ascii_serialization());
+                }
+                if !configured {
+                    continue;
+                }
+                for operation in definition["operations"].as_array().into_iter().flatten() {
+                    if let Ok(url) = endpoint::server(definition, operation) {
+                        origins.insert(url.origin().ascii_serialization());
+                    }
+                    if let Ok(plan) = auth::plan(definition, operation, values) {
+                        if matches!(plan.kind, auth::Kind::OAuth { .. }) {
+                            if let Some(url) = plan.oauth["token_url"]
+                                .as_str()
+                                .and_then(|text| base_url(text).ok())
+                            {
+                                origins.insert(url.origin().ascii_serialization());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(origins)
+    }
+
     pub fn bind(&self, id: &str) -> Result<ReadBinding, String> {
         let (stored, _) = self.load(id)?;
         if !stored.record.enabled {
@@ -1248,7 +1297,27 @@ impl Runtime {
             .map(|operation| {
                 let id = operation["id"].as_str().unwrap_or("");
                 let reviewed = reviewed_read(&stored, definition, id);
-                json!({"id": id, "method": operation["method"], "path": operation["path"],
+                let contract = &operation["documented_contract"];
+                let description = contract["description"]
+                    .as_str()
+                    .or_else(|| operation["description"].as_str())
+                    .unwrap_or("");
+                let response_descriptions = contract["responses"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(status, response)| {
+                        response["description"].as_str().map(|text| (status.clone(), json!(text)))
+                    })
+                    .collect::<serde_json::Map<_, _>>();
+                let extensions = contract
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, _)| name.starts_with("x-"))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect::<serde_json::Map<_, _>>();
+                let mut entry = json!({"id": id, "method": operation["method"], "path": operation["path"],
                 "summary": operation["summary"].as_str().unwrap_or(id),
                 "read_only": reviewed && operation["read_only"] == true,
                 "executable": reviewed && operation["read_only"] == true && route(definition, id).is_ok() && auth::plan(definition,operation,&stored.record.values).is_ok(),
@@ -1256,7 +1325,22 @@ impl Runtime {
                 "parameters": operation["parameters"].as_array().into_iter().flatten()
                     .filter(|parameter| !auth::is_auth_parameter(definition,operation,parameter)).cloned().collect::<Vec<_>>(),
                 "request_body": serialization::request_body(operation).unwrap_or_else(|_|operation["request_body"].clone()),
-                "unsupported_reason": route(definition,id).err()})
+                "unsupported_reason": route(definition,id).err()});
+                if !description.is_empty()
+                    || !response_descriptions.is_empty()
+                    || !extensions.is_empty()
+                    || operation["effective_security"].as_array().is_some_and(|items| !items.is_empty())
+                {
+                    // Documentary claims stay nested data; they never overwrite
+                    // native availability flags or expose configured connection values.
+                    entry["documentation"] = json!({
+                        "description":description,
+                        "security_requirements":operation["effective_security"],
+                        "response_descriptions":response_descriptions,
+                        "extensions":extensions
+                    });
+                }
+                entry
             })
             .collect::<Vec<_>>();
         Ok(
@@ -1462,6 +1546,8 @@ impl Runtime {
             mut url,
             body,
             content_type,
+            responses,
+            response_media,
             public_body: _,
             serialized_body: _,
             files,
@@ -1529,11 +1615,68 @@ impl Runtime {
                 "API connection failed; check the destination and trusted TLS certificate",
             )
         })?;
+        let status = response.status().as_u16();
         if !response.status().is_success() {
-            return Err(dispatched_error(&format!(
-                "API returned HTTP {}",
-                response.status().as_u16()
-            )));
+            // Error bodies are untrusted evidence, not instructions or a reason
+            // to escalate authority. Never return a truncated secret-bearing prefix.
+            const MAX_ERROR: usize = 8 * 1024;
+            let mut bytes = Zeroizing::new(Vec::new());
+            let mut omitted = response
+                .content_length()
+                .filter(|length| *length > MAX_ERROR as u64)
+                .map(|_| "response details omitted: exceeds 8 KiB");
+            if omitted.is_none() {
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) if bytes.len() + chunk.len() <= MAX_ERROR => {
+                            bytes.extend_from_slice(&chunk);
+                        }
+                        Ok(Some(_)) => {
+                            omitted = Some("response details omitted: exceeds 8 KiB");
+                            break;
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            omitted = Some("response details could not be read");
+                            break;
+                        }
+                    }
+                }
+            }
+            self.admit(stored, expected, binding, None).map_err(|_| {
+                dispatched_error("Native run authority changed while receiving the error response")
+            })?;
+            let mut message = format!("API returned HTTP {status}");
+            if let Some(reason) = omitted {
+                message.push_str(&format!("; {reason}"));
+            } else if !bytes.is_empty() {
+                let evidence = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .or_else(|| std::str::from_utf8(&bytes).ok().map(|text| json!(text)));
+                if let Some(mut evidence) = evidence {
+                    let extra = token
+                        .as_ref()
+                        .map(|token| vec![token.value.as_str()])
+                        .unwrap_or_default();
+                    let names = auth::protected_names(&auth);
+                    credentials.redact(&mut evidence, &extra, &names);
+                    // A numeric/boolean/null credential echo may parse as a scalar;
+                    // scrub its serialized representation as well as JSON fields.
+                    let mut serialized = json!(evidence.to_string());
+                    credentials.redact(&mut serialized, &extra, &names);
+                    let evidence = serialized.as_str().unwrap_or("[REDACTED]");
+                    if evidence.len() <= 16 * 1024 {
+                        message.push_str(&format!("; untrusted server response: {evidence}"));
+                    } else {
+                        message.push_str(
+                            "; response details omitted: sanitized evidence exceeds 16 KiB",
+                        );
+                    }
+                } else {
+                    message.push_str("; binary response details omitted");
+                }
+            }
+            return Err(dispatched_error(&message));
         }
         const MAX_RESPONSE: usize = 1024 * 1024;
         if response
@@ -1576,7 +1719,52 @@ impl Runtime {
                 "API returned an unsupported response Content-Type",
             ));
         }
+        // Prefer this status's contract, not a union that could include an HTML
+        // error response. Swagger/legacy catalogs use their declared produces list.
+        let content = responses
+            .get(status.to_string())
+            .or_else(|| responses.get(format!("{}XX", status / 100)))
+            .or_else(|| responses.get("default"))
+            .and_then(|response| response["content"].as_object());
+        let declared: Vec<&str> = if let Some(content) = content {
+            content.keys().map(String::as_str).collect()
+        } else if responses.as_object().is_some_and(|responses| {
+            responses
+                .values()
+                .any(|response| response.get("content").is_some())
+        }) {
+            // An OpenAPI success without content declarations must not inherit
+            // media types from a different status's error contract.
+            Vec::new()
+        } else {
+            response_media
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
         let json = mime.is_empty() || mime == "application/json" || mime.ends_with("+json");
+        // JSON-only success contracts must not verify an HTML editor/login page.
+        // Other contracts retain the existing inert, actual-content-type projection;
+        // this is not full response-schema validation.
+        if !matches!(status, 204 | 205)
+            && !json
+            && !declared.is_empty()
+            && declared.iter().all(|declared| {
+                let declared = declared
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                declared == "application/json" || declared.ends_with("+json")
+            })
+        {
+            return Err(dispatched_error(
+                "API response does not match the documented response media type; check the complete API base URL including its path prefix, and whether the service returned an editor or login page",
+            ));
+        }
         let xml = mime == "application/xml" || mime == "text/xml" || mime.ends_with("+xml");
         let text = xml || mime.starts_with("text/");
         let extra = token
@@ -1679,6 +1867,8 @@ fn validate_definition(value: &Value) -> Result<(), String> {
     {
         return Err("Definition exceeds 2 MiB; import coverage is incomplete".into());
     }
+    importer::validate_reference_evidence(value)?;
+    endpoint::validate(value)?;
     if value["name"]
         .as_str()
         .is_none_or(|s| s.trim().is_empty() || s.len() > 120)
@@ -1848,23 +2038,6 @@ fn route(definition: &Value, id: &str) -> Result<url::Url, String> {
 
 /// The canonical destination used for conflict identity and by every executable route.
 fn operation_target(definition: &Value, operation: &Value) -> Result<url::Url, String> {
-    let server = if let Some(servers) = operation.get("effective_servers") {
-        let servers = servers.as_array().filter(|a| a.len() == 1).ok_or(
-            "Select one explicit operation server; multiple or unresolved servers are unsupported",
-        )?;
-        if servers[0].get("variables").is_some() {
-            return Err("Server variables require later contract support".into());
-        }
-        servers[0]["url"]
-            .as_str()
-            .ok_or("Missing operation server")?
-    } else {
-        let servers = definition["servers"]
-            .as_array()
-            .filter(|a| a.len() == 1)
-            .ok_or("Select one explicit API server")?;
-        servers[0].as_str().ok_or("Missing server")?
-    };
     let path = serialization::template_path(operation)?;
     if operation["path"].as_str().is_some_and(|p| p.contains('%'))
         || !path.starts_with('/')
@@ -1877,12 +2050,42 @@ fn operation_target(definition: &Value, operation: &Value) -> Result<url::Url, S
     {
         return Err("Only unambiguous static API paths are supported in this slice".into());
     }
-    let base = base_url(server)?;
-    let target = base_url(&format!("{}{}", base.as_str().trim_end_matches('/'), path))?;
-    if target.origin() != base.origin() {
-        return Err("Operation changes the approved API origin".into());
+    endpoint::target(definition, operation, &path)
+}
+
+fn compare_json_numbers(
+    left: &serde_json::Number,
+    right: &serde_json::Number,
+) -> Result<std::cmp::Ordering, String> {
+    use std::cmp::Ordering;
+    let integer = |number: &serde_json::Number| {
+        number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from))
+    };
+    let integer_float = |integer: i128, number: &serde_json::Number| -> Result<Ordering, String> {
+        let float = number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or("Numeric limits require finite JSON numbers")?;
+        // JSON integers fit i64/u64, inside i128 even when a huge float saturates.
+        Ok(match integer.cmp(&(float.trunc() as i128)) {
+            Ordering::Equal if float.fract() > 0.0 => Ordering::Less,
+            Ordering::Equal if float.fract() < 0.0 => Ordering::Greater,
+            ordering => ordering,
+        })
+    };
+    match (integer(left), integer(right)) {
+        (Some(left), Some(right)) => Ok(left.cmp(&right)),
+        (Some(left), None) => integer_float(left, right),
+        (None, Some(right)) => integer_float(right, left).map(Ordering::reverse),
+        (None, None) => left
+            .as_f64()
+            .zip(right.as_f64())
+            .and_then(|(left, right)| left.partial_cmp(&right))
+            .ok_or_else(|| "Numeric limits require finite JSON numbers".into()),
     }
-    Ok(target)
 }
 
 /// Reject constraints the existing native body validator cannot enforce; never guess them away.
@@ -1901,6 +2104,8 @@ fn supported_json_schema(schema: &Value, depth: usize) -> Result<(), String> {
             "required",
             "enum",
             "items",
+            "minimum",
+            "maximum",
             "description",
             "title",
             "default",
@@ -1924,6 +2129,17 @@ fn supported_json_schema(schema: &Value, depth: usize) -> Result<(), String> {
             .contains(&kind)
         }) {
             return Err("Unsupported JSON schema type".into());
+        }
+    }
+    for keyword in ["minimum", "maximum"] {
+        if let Some(bound) = map.get(keyword) {
+            if !["integer", "number"].contains(&schema["type"].as_str().unwrap_or(""))
+                || !bound.is_number()
+            {
+                return Err(
+                    "Numeric bounds require a numeric schema type and number values".into(),
+                );
+            }
         }
     }
     if let Some(required) = map.get("required") {
@@ -1996,6 +2212,21 @@ fn validate_json_input(value: &Value, schema: &Value, depth: usize) -> Result<()
     if !valid {
         return Err("Request body does not match its documented JSON type".into());
     }
+    if let Some(value) = value.as_number() {
+        for (keyword, violation) in [
+            ("minimum", std::cmp::Ordering::Less),
+            ("maximum", std::cmp::Ordering::Greater),
+        ] {
+            if let Some(bound) = schema.get(keyword) {
+                let bound = bound
+                    .as_number()
+                    .ok_or("Invalid documented numeric bound")?;
+                if compare_json_numbers(value, bound)? == violation {
+                    return Err(format!("Request value violates its documented {keyword}"));
+                }
+            }
+        }
+    }
     if let Some(required) = schema["required"].as_array() {
         for key in required {
             if value
@@ -2060,6 +2291,8 @@ fn prepare_request(
         url,
         body: body.bytes,
         content_type: body.content_type,
+        responses: op["documented_contract"]["responses"].clone(),
+        response_media: op["media_types"]["response"].clone(),
         public_body: body.public,
         serialized_body: body.serialized,
         files: body.files,
@@ -2153,3 +2386,27 @@ mod issue_31_tests;
 #[cfg(test)]
 #[path = "custom_integrations_issue_33_tests.rs"]
 mod issue_33_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_n8n_tests.rs"]
+mod n8n_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_endpoint_tests.rs"]
+mod endpoint_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_response_tests.rs"]
+mod response_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_scalar_bounds_tests.rs"]
+mod scalar_bounds_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_http_error_tests.rs"]
+mod http_error_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_catalog_documentation_tests.rs"]
+mod catalog_documentation_tests;
