@@ -120,7 +120,7 @@ function ConnectionTestOutcome({ result, current, active }: { result: Connection
   </section>;
 }
 
-export default function CustomIntegrationsSettingsTab() {
+export default function CustomIntegrationsSettingsTab({ visible = true }: { visible?: boolean }) {
   const [definition, setDefinition] = useState<CustomIntegrationDefinition | null>(null);
   const [record, setRecord] = useState<CustomIntegrationRecord | null>(null);
   const [records, setRecords] = useState<CustomIntegrationRecord[]>([]);
@@ -174,6 +174,7 @@ export default function CustomIntegrationsSettingsTab() {
       : builderJob?.phase || 'Working on the saved builder operation…';
   const [status, setStatus] = useState<string | ConnectionTestFeedback>('');
   const [error, setError] = useState<string | null>(null);
+  const [listErrors, setListErrors] = useState<{ integrations?: string; envelopes?: string }>({});
   const [step, setStep] = useState(1);
   const wizard = useRef<HTMLDivElement>(null);
   const steps = ['Describe', 'Review', 'Connect', 'Test', 'Activate'];
@@ -305,14 +306,25 @@ export default function CustomIntegrationsSettingsTab() {
   const linkLimitReached = coverage?.discovered_link_limit_reached || evidenceDocuments.some(source => source.discovered_link_limit_reached);
 
   useEffect(() => {
-    let active = true;
     mounted.current = true;
-    customIntegrationsList().then(items => { if (active) cacheRecords(items); })
-      .catch(() => { if (active) setError('Could not load integrations. Reopen this page to retry.'); });
-    vault.listEnvelopes().then(items => { if (active) setEnvelopes(items); })
-      .catch(() => { if (active) setError('Could not load vault envelopes. Open the Vault view and retry.'); });
-    return () => { active = false; mounted.current = false; activeJob.current = null; jobs.current.clear(); };
+    return () => { mounted.current = false; activeJob.current = null; jobs.current.clear(); };
   }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    customIntegrationsList().then(items => {
+      if (!active) return;
+      cacheRecords(items);
+      setListErrors(current => ({ ...current, integrations: undefined }));
+    }).catch(() => { if (active) setListErrors(current => ({ ...current, integrations: 'Could not load integrations. Reopen this page to retry.' })); });
+    vault.listEnvelopes().then(items => {
+      if (!active) return;
+      setEnvelopes(items);
+      setListErrors(current => ({ ...current, envelopes: undefined }));
+    }).catch(() => { if (active) setListErrors(current => ({ ...current, envelopes: 'Could not load vault envelopes. Open the Vault view and reopen this page to retry.' })); });
+    return () => { active = false; };
+  }, [visible]);
 
   useEffect(() => {
     const timer = window.setInterval(() => jobs.current.forEach(owner => void pollBuilderJob(owner)), 1000);
@@ -868,6 +880,7 @@ export default function CustomIntegrationsSettingsTab() {
       <p>Network Architect supports direct calls and delegated specialists through the same native approval boundary. Documented scalar header/query settings are bound from your configuration, never model-supplied values. Files require user-selected native handles and exact approval, not model-supplied filesystem paths. {urlFormat === 'discover' || hasDiscoverySources ? 'Discover mode may follow bounded relevant documentation links under native scope; it never proves a complete website inventory.' : 'Only explicitly supplied documentation URLs are fetched; navigation links never authorize a site crawl.'} General server-variable expansion, interactive OAuth, mTLS, and custom signing remain unsupported; use Connect to confirm a concrete API base.</p>
       <p>Activation requires a reviewed non-file connection test with no unmanaged arguments. File-only services without such a safe read cannot activate; binary connection tests remain unsupported. Requests, including multipart framing, are limited to 256 KiB and responses to 1 MiB. Native file handles expire after five minutes.</p>
       </details>
+      {Object.entries(listErrors).map(([source, message]) => message && <p key={source} className="ci-feedback ci-feedback-error" role="alert">{message}</p>)}
       {error && !(step === 4 && testFeedback?.phase === 'failed') && <p className="ci-feedback ci-feedback-error" role="alert">{error}</p>}
       {typeof status === 'string' && status && <p className="ci-feedback" role="status">{status}</p>}
       {record?.active_recovery && <p className="ci-feedback ci-feedback-error" role="alert">{record.active_recovery}</p>}

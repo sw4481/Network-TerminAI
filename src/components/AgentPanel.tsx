@@ -1,4 +1,4 @@
-import { Fragment, useId, useState, useRef, useEffect, FormEvent, KeyboardEvent } from "react";
+import { Fragment, useId, useState, useRef, useEffect, FormEvent, KeyboardEvent, type SetStateAction } from "react";
 import ReactMarkdown from "react-markdown";
 import { listen } from "@tauri-apps/api/event";
 import remarkGfm from "remark-gfm";
@@ -192,19 +192,26 @@ type AgentPanelProps = {
 };
 
 export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: AgentPanelProps) {
-  const [input, setInput] = useState("");
+  const [input, setInputState] = useState("");
   const [dismissedCommandToken, setDismissedCommandToken] = useState<string | null>(null);
   const [commandIndex, setCommandIndex] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [commandFeedback, setCommandFeedback] = useState("");
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<{ tabId: string; agentId: string; text: string } | null>(null);
+  const setInput = (draft: SetStateAction<string>) => {
+    setPendingSubmission(null);
+    setInputState(draft);
+  };
   const [bindings, setBindings] = useState<Record<string, { revision: number; agentId: string; pending: boolean; error?: string }>>({});
   const agentPickerRef = useRef<HTMLSelectElement>(null);
   const commandMenuId = useId();
   const commandToken = input.match(/^\s*\/([a-z0-9-]*)(?:\s|$)/i);
+  const commandQuery = commandToken?.[1].toLowerCase() ?? "";
+  const commandRank = (command: ChatCommand) => command.name === commandQuery ? 0 : command.name.startsWith(commandQuery) ? 1 : 2;
   const commandOptions = commandToken ? chatCommands.filter(command =>
-    `${command.name} ${command.description}`.toLowerCase().includes(commandToken[1].toLowerCase())) : [];
+    `${command.name} ${command.description}`.toLowerCase().includes(commandQuery))
+    .sort((a, b) => commandRank(a) - commandRank(b)) : [];
   const commandMenuOpen = Boolean(commandToken && dismissedCommandToken !== commandToken[1].toLowerCase() && commandOptions.length);
   const selectedCommand = commandOptions[commandIndex % commandOptions.length];
   const completeCommand = (command: ChatCommand) => {
@@ -240,7 +247,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   );
   const setActiveAgent = useAgentsStore((s) => s.setActiveAgent);
   const tabBinding = tabId ? bindings[tabId] : undefined;
-  const bindingState = tabBinding?.agentId === activeAgentForTab ? tabBinding : undefined;
+  const confirmedBinding = useAgentsStore(s => tabId ? s.confirmedBindingByTab[tabId] : undefined);
+  const bindingConfirmed = confirmedBinding?.agentId === activeAgentForTab
+    && confirmedBinding?.revision === (tabId ? getAttentionSelectionRevision(tabId) : undefined);
+  const bindingState = !bindingConfirmed && tabBinding?.agentId === activeAgentForTab ? tabBinding : undefined;
 
   // Composite in-memory bucket key: separates conversation per (tab, agent).
   const bucketKey = tabId ? chatKey(tabId, activeAgentForTab) : null;
@@ -421,7 +431,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   // freshly-added messages on every render).
   const hydratedRef = useRef<Set<string>>(new Set());
   const [historySettled, setHistorySettled] = useState<Record<string, boolean>>({});
-  const awaitingCanvasHistory = canvasMode && !!bucketKey && !historySettled[bucketKey];
+  const awaitingHistory = !!bucketKey && !historySettled[bucketKey];
+  const awaitingCanvasHistory = canvasMode && awaitingHistory;
   useEffect(() => {
     if (!tabId || !bucketKey) return;
     // If we already have messages in-memory (e.g., user just sent a message in
@@ -434,9 +445,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       finishHydration();
       return;
     }
+    const messagesAtStart = useChatStore.getState().messages[bucketKey];
     aiMessagesByTabAgent(tabId, persistAgentId)
       .then((rows) => {
-        if (rows.length === 0) return;
+        if (rows.length === 0 || useChatStore.getState().messages[bucketKey] !== messagesAtStart) return;
         loadMessages(
           bucketKey,
           rows.map((r) => ({
@@ -1563,10 +1575,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       setCommandFeedback("Queued submission cancelled because the conversation changed; nothing sent. Review the retained draft before submitting.");
       return;
     }
-    if (awaitingCanvasHistory || bindingState?.pending) return;
+    if (awaitingHistory || bindingState?.pending) return;
     setPendingSubmission(null);
     void handleSend(pendingSubmission.text);
-  }, [pendingSubmission, tabId, activeAgentForTab, awaitingCanvasHistory, bindingState, handleSend]);
+  }, [pendingSubmission, tabId, activeAgentForTab, awaitingHistory, bindingState, handleSend]);
 
   const handleToolApproval = async (
     toolCallId: string,
@@ -2077,7 +2089,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             </div>
             <p role="status">{commandOptions.length} commands. Selected /{selectedCommand.name}. {commandRestriction(selectedCommand, canvasMode, activeAgentForTab) ?? "Available"}. Arrows navigate; Tab or Enter fills the draft; Escape dismisses.</p>
           </div>}
-          <form className="agent-input" onSubmit={handleSend} aria-busy={awaitingCanvasHistory}>
+          <form className="agent-input" onSubmit={handleSend} aria-busy={awaitingHistory}>
             {activeAgentForTab === "network-architect" && (
               <button
                 type="button"
@@ -2106,7 +2118,6 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               value={input}
               onChange={(e) => {
                 if (e.target.value.match(/^\s*\/(\S*)/)?.[1].toLowerCase() !== commandToken?.[1].toLowerCase()) setDismissedCommandToken(null);
-                setPendingSubmission(null);
                 setInput(e.target.value); setCommandIndex(0); setCommandFeedback("");
               }}
               onKeyDown={handleKeyDown}

@@ -23,7 +23,9 @@ export function beginAttentionSelection(tabId: string): number {
 export async function persistAgentSelection(tabId: string, agentId: string, owns: () => boolean): Promise<void> {
   const previous = bindingWrites.get(tabId);
   const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
-    if (owns()) await agentSessionSet(tabId, agentId);
+    if (!owns()) return;
+    await agentSessionSet(tabId, agentId);
+    if (owns()) useAgentsStore.getState().confirmAgentBinding(tabId, agentId, getAttentionSelectionRevision(tabId));
   });
   bindingWrites.set(tabId, write);
   try { await write; } finally { if (bindingWrites.get(tabId) === write) bindingWrites.delete(tabId); }

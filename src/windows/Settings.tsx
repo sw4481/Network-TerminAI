@@ -1142,7 +1142,7 @@ export function Settings({ isOpen, onClose, onOpen }: SettingsProps) {
         {activeTab === "stealthwatch" && <StealthwatchSettingsTab />}
         {activeTab === "ise" && <IseSettingsTab />}
         {/* Keep the builder's unsaved work and tracked jobs when navigating or hiding Settings. */}
-        {(builderVisited || activeTab === "customIntegrations") && <div hidden={activeTab !== "customIntegrations"}><CustomIntegrationsSettingsTab /></div>}
+        {(builderVisited || activeTab === "customIntegrations") && <div hidden={activeTab !== "customIntegrations"}><CustomIntegrationsSettingsTab visible={isOpen && activeTab === "customIntegrations"} /></div>}
         {activeTab === "vendorKeywords" && <VendorKeywordsSettingsTab />}
         {activeTab === "cml" && <CmlSettingsTab />}
         {activeTab === "catalyst_center" && <CatalystCenterSettingsTab />}
