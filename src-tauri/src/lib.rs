@@ -1215,9 +1215,7 @@ pub fn run() {
             kanban::kanban_list,
             kanban::kanban_create,
             kanban::kanban_get,
-            kanban::kanban_stop,
-            kanban::kanban_retry,
-            kanban::kanban_approve,
+            kanban::kanban_transition,
             ];
             move |invoke: tauri::ipc::Invoke| {
                 if !attention::access::allows_custom_command(

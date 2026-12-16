@@ -65,7 +65,12 @@ pub struct KanbanTaskDetail {
     pub task: KanbanTask,
     pub runs: Vec<KanbanRun>,
     pub activity: Vec<KanbanActivity>,
+    pub history: Vec<KanbanActivity>,
 }
+
+#[path = "kanban_actions.rs"]
+mod actions;
+use actions::KanbanAction;
 
 struct KanbanRepo;
 
@@ -135,14 +140,14 @@ impl KanbanRepo {
     }
 
     fn retry(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
-        conn.execute("UPDATE kanban_tasks SET status='ready',result=NULL,assigned_agent=NULL,retry_generation=retry_generation+1,next_attempt_at=0,updated_at=strftime('%s','now') WHERE id=?1 AND status IN ('blocked','cancelled','done','review')", [id])
+        conn.execute("UPDATE kanban_tasks SET status='ready',assigned_agent=NULL,retry_generation=retry_generation+1,next_attempt_at=0,updated_at=strftime('%s','now') WHERE id=?1 AND status IN ('blocked','cancelled','done','review')", [id])
     }
 
     fn detail(conn: &Connection, id: &str) -> rusqlite::Result<Option<KanbanTaskDetail>> {
         let Some(task) = Self::task(conn, id)? else {
             return Ok(None);
         };
-        let mut runs_stmt = conn.prepare("SELECT id,task_id,generation,attempt,status,started_at,finished_at,error FROM kanban_runs WHERE task_id=?1 ORDER BY started_at DESC")?;
+        let mut runs_stmt = conn.prepare("SELECT id,task_id,generation,attempt,status,started_at,finished_at,error FROM kanban_runs WHERE task_id=?1 ORDER BY started_at DESC,rowid DESC")?;
         let runs = runs_stmt
             .query_map([id], |r| {
                 Ok(KanbanRun {
@@ -172,10 +177,12 @@ impl KanbanRepo {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let history = actions::history(conn, id)?;
         Ok(Some(KanbanTaskDetail {
             task,
             runs,
             activity,
+            history,
         }))
     }
 }
@@ -354,115 +361,18 @@ pub fn kanban_get(
         .ok_or_else(|| "Kanban task not found".into())
 }
 
-fn transition_task(
-    id: &str,
-    target: &str,
-    app: &tauri::AppHandle,
-    state: &AppState,
-) -> Result<(), String> {
-    let conn = state.db.lock();
-    let exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM kanban_tasks WHERE id=?1)",
-            [id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if !exists {
-        return Err("Kanban task not found".into());
-    }
-    let changed = if target == "cancelled" {
-        conn.execute("UPDATE kanban_tasks SET status=?2,updated_at=strftime('%s','now') WHERE id=?1 AND status IN ('ready','running')", params![id,target])
-    } else {
-        conn.execute("UPDATE kanban_tasks SET status=?2,updated_at=strftime('%s','now') WHERE id=?1", params![id,target])
-    }.map_err(|e| e.to_string())?;
-    if changed == 0 {
-        return Err("Task cannot be stopped in its current state".into());
-    }
-    KanbanRepo::activity(
-        &conn,
-        id,
-        None,
-        target,
-        &format!("Task marked {target}"),
-        json!({}),
-    )
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit("kanban://task_activity", json!({"taskId":id,"kind":target}));
-    Ok(())
-}
-
 #[tauri::command]
-pub fn kanban_stop(
-    id: String,
+pub async fn kanban_transition(
+    input: KanbanAction,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    transition_task(&id, "cancelled", &app, &state)
-}
-
-#[tauri::command]
-pub fn kanban_retry(
-    id: String,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let conn = state.db.lock();
-    let active_run: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM kanban_runs WHERE task_id=?1 AND status='running')",
-            [&id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if active_run {
-        return Err("Wait for the stopped run to finish before retrying".into());
-    }
-    let changed = KanbanRepo::retry(&conn, &id).map_err(|e| e.to_string())?;
-    if changed == 0 {
-        return Err("Task cannot be retried in its current state".into());
-    }
-    KanbanRepo::activity(
-        &conn,
-        &id,
-        None,
-        "retry",
-        "Manual retry requested; prior actions may already have completed",
-        json!({}),
-    )
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit(
-        "kanban://task_activity",
-        json!({"taskId":id,"kind":"retry"}),
-    );
-    Ok(())
-}
-
-#[tauri::command]
-pub fn kanban_approve(
-    id: String,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let conn = state.db.lock();
-    let changed = conn.execute("UPDATE kanban_tasks SET status='done',updated_at=strftime('%s','now') WHERE id=?1 AND status='review'", [&id]).map_err(|e| e.to_string())?;
-    if changed == 0 {
-        return Err("Task is not waiting for review".into());
-    }
-    KanbanRepo::activity(
-        &conn,
-        &id,
-        None,
-        "approved",
-        "Reviewed result approved",
-        json!({}),
-    )
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit(
-        "kanban://task_activity",
-        json!({"taskId":id,"kind":"approved"}),
-    );
-    Ok(())
+    let id = input.id.clone();
+    actions::perform(state.db.clone(), input, || {
+        let _ = app.emit("kanban://task_activity", json!({"taskId":id,"kind":"changed"}));
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 struct RunStart {
@@ -528,6 +438,13 @@ fn recover_interrupted_tasks(conn: &Connection) {
 fn claim_next(app: &tauri::AppHandle) -> Option<RunStart> {
     let state = app.state::<AppState>();
     let conn = state.db.lock();
+    claim_next_task(&conn)
+}
+
+fn claim_next_task(conn: &Connection) -> Option<RunStart> {
+    // A cleanup failure must not release capacity while an execution may still be alive.
+    let active: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM kanban_runs WHERE status='running')", [], |row| row.get(0)).ok()?;
+    if active { return None; }
     let task_id: Option<String> = conn.query_row("SELECT id FROM kanban_tasks WHERE status='ready' AND next_attempt_at<=strftime('%s','now') ORDER BY created_at,id LIMIT 1", [], |r| r.get(0)).optional().ok().flatten();
     let task_id = task_id?;
     let tx = conn.unchecked_transaction().ok()?;
@@ -547,7 +464,7 @@ fn claim_next(app: &tauri::AppHandle) -> Option<RunStart> {
         )
         .ok()?;
     let run_id = uuid::Uuid::new_v4().to_string();
-    tx.execute("UPDATE kanban_tasks SET status='running',updated_at=strftime('%s','now') WHERE id=?1 AND status='ready'", [&task_id]).ok()?;
+    tx.execute("UPDATE kanban_tasks SET status='running',result=NULL,updated_at=strftime('%s','now') WHERE id=?1 AND status='ready'", [&task_id]).ok()?;
     tx.execute("INSERT INTO kanban_runs (id,task_id,generation,attempt,status) VALUES (?1,?2,?3,?4,'running')", params![run_id,task_id,generation,attempt]).ok()?;
     let _ = KanbanRepo::activity(
         &tx,
@@ -566,6 +483,10 @@ fn claim_next(app: &tauri::AppHandle) -> Option<RunStart> {
     })
 }
 
+fn run_owns_task(conn: &Connection, task_id: &str, run_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM kanban_tasks t JOIN kanban_runs r ON r.task_id=t.id WHERE t.id=?1 AND r.id=?2 AND t.status='running' AND r.status='running' AND t.retry_generation=r.generation)", params![task_id,run_id], |row| row.get(0))
+}
+
 fn event_activity(
     app: &tauri::AppHandle,
     task_id: &str,
@@ -576,6 +497,7 @@ fn event_activity(
 ) {
     let state = app.state::<AppState>();
     let conn = state.db.lock();
+    if !run_owns_task(&conn, task_id, run_id).unwrap_or(false) { return; }
     if let Ok(activity) =
         KanbanRepo::activity(&conn, task_id, Some(run_id), kind, message, metadata)
     {
@@ -649,14 +571,9 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
                 &bridge,
                 Duration::from_secs(u64::from(timeout_minutes) * 60),
                 || {
-                    db.lock()
-                        .query_row(
-                            "SELECT status FROM kanban_tasks WHERE id=?1",
-                            [&task.id],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .map(|status| status != "running")
-                        .unwrap_or(true)
+                    let conn = db.lock();
+                    !run_owns_task(&conn, &task.id, &run.run_id).unwrap_or(false)
+                        || actions::stop_requested(&conn, &run.run_id).unwrap_or(true)
                 },
                 run_agent(app, &db, &bridge, &agents, &task, &run),
             )
@@ -664,25 +581,19 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
         }
         Err(error) => Err(error),
     };
+    if let Some(error) = result.as_ref().err().filter(|error| error.starts_with("Run sidecar cleanup unconfirmed:")) {
+        let _ = KanbanRepo::activity(&db.lock(), &task.id, Some(&run.run_id), "stop_failed", error, json!({}));
+        let _ = app.emit("kanban://task_activity", json!({"taskId":task.id,"kind":"stop_failed"}));
+        // Retain the exact process owner and worker slot until cleanup recovers.
+        // A short reap timeout is not permission to strand the queue or release capacity.
+        reconcile_cleanup(&bridge).await;
+    }
     let conn = db.lock();
-    let status_now: String = conn
-        .query_row(
-            "SELECT status FROM kanban_tasks WHERE id=?1",
-            [&task.id],
-            |r| r.get(0),
-        )
-        .unwrap_or_else(|_| "cancelled".into());
-    if status_now == "cancelled" {
-        let message = format!("Task cancelled. {UNCERTAIN_EFFECTS}");
-        let _ = conn.execute("UPDATE kanban_runs SET status='cancelled',finished_at=strftime('%s','now'),error=?2 WHERE id=?1", params![run.run_id,message]);
-        let _ = conn.execute(
-            "UPDATE kanban_tasks SET result=COALESCE(NULLIF(result,''),?2) WHERE id=?1",
-            params![task.id, message],
-        );
-        let _ = app.emit(
-            "kanban://task_activity",
-            json!({"taskId":task.id,"kind":"cancelled"}),
-        );
+    if actions::stop_requested(&conn, &run.run_id).unwrap_or(false) {
+        if let Err(error) = persist_cancelled_run(&conn, &run) {
+            let _ = KanbanRepo::activity(&conn, &task.id, Some(&run.run_id), "stop_failed", &format!("Unable to finalize stopped run: {error}"), json!({}));
+        }
+        let _ = app.emit("kanban://task_activity", json!({"taskId":task.id,"kind":"stopped"}));
         return;
     }
     match persist_run_outcome(&conn, &run, result) {
@@ -694,6 +605,22 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
         }
         Err(error) => tracing::error!(%error, "kanban: unable to persist run outcome"),
     }
+}
+
+async fn reconcile_cleanup(bridge: &AgentBridge) {
+    while bridge.supervisor().try_shutdown_permanently().is_err() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn persist_cancelled_run(conn: &Connection, run: &RunStart) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    if !run_owns_task(&tx, &run.task.id, &run.run_id)? { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    let message = format!("Task stopped. {UNCERTAIN_EFFECTS}");
+    tx.execute("UPDATE kanban_runs SET status='cancelled',finished_at=strftime('%s','now'),error=?2 WHERE id=?1", params![run.run_id,message])?;
+    tx.execute("UPDATE kanban_tasks SET status='cancelled',result=COALESCE(NULLIF(result,''),?2),updated_at=strftime('%s','now') WHERE id=?1", params![run.task.id,message])?;
+    KanbanRepo::activity(&tx, &run.task.id, Some(&run.run_id), "cancelled", &message, json!({}))?;
+    tx.commit()
 }
 
 fn review_passed(value: &Value) -> bool {
@@ -716,6 +643,7 @@ fn persist_run_outcome(
 ) -> rusqlite::Result<&'static str> {
     let tx = conn.unchecked_transaction()?;
     let task = &run.task;
+    if !run_owns_task(&tx, &task.id, &run.run_id)? { return Err(rusqlite::Error::QueryReturnedNoRows); }
     let saved: Option<String> = tx.query_row(
         "SELECT result FROM kanban_tasks WHERE id=?1",
         [&task.id],
@@ -934,7 +862,7 @@ async fn run_agent(
         attachments.push(json!({"id":tool_id,"catalog":catalog,"vault_entry":entry,"vault_secrets":secrets,"default_blast_radius_allowed":"destructive","owner_agent_id":owner_id,"owner_tool_id":tool_id,"configured_blast_radius":radius}));
     }
 
-    let prompt = task_prompt(&task.title, &task.details, task.pane_context.as_deref());
+    let prompt = actions::continuation_prompt(&db.lock(), task).map_err(|error| error.to_string())?;
     let mut system_prompt = target_agent.system_prompt.clone();
     if general {
         system_prompt = format!("You are the General worker for CCIE Terminal. Use the tools available in this merged catalog. Select actions appropriate to the task and return a concise result.\n\n{}", system_prompt);
@@ -982,8 +910,12 @@ async fn run_agent(
     let callback_abort = aborted.clone();
     let outcome=bridge.call_stream_ex("agent.react_code_loop",params,move |ev| {
         let kind=ev.get("type").and_then(Value::as_str).unwrap_or("");
-        let status: String = db_handle.lock().query_row("SELECT status FROM kanban_tasks WHERE id=?1", [&task_id], |r| r.get(0)).unwrap_or_else(|_|"cancelled".into());
-        if status=="cancelled" { callback_abort.store(true,Ordering::Release); anyhow::bail!("Task cancelled"); }
+        {
+            let conn = db_handle.lock();
+            if !run_owns_task(&conn, &task_id, &run_id)? || actions::stop_requested(&conn, &run_id)? {
+                callback_abort.store(true,Ordering::Release); anyhow::bail!("Task cancelled");
+            }
+        }
         match kind {
             "thought_start" => event_activity(&app_handle,&task_id,&run_id,"progress",&format!("Working (step {})",ev.get("step").and_then(Value::as_u64).unwrap_or(0)),json!({})),
             "tool_call" => event_activity(&app_handle,&task_id,&run_id,"tool_call",ev.get("name").and_then(Value::as_str).unwrap_or("Tool call"),json!({"args":ev.get("args").cloned().unwrap_or(Value::Null),"blastRadius":ev.get("blast_radius").cloned().unwrap_or(Value::Null)})),
