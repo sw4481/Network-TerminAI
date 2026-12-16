@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useKanbanStore, type KanbanTask, type KanbanTaskDetail, type KanbanTransition } from "../state/kanbanStore";
 import "./KanbanTab.css";
 
@@ -62,6 +62,20 @@ export function KanbanTab() {
   const [dragged, setDragged] = useState<KanbanTask | null>(null);
   const dragRef = useRef<KanbanTask | null>(null);
   const actionLock = useRef(false);
+  const detailRef = useRef<HTMLElement>(null);
+  const revealTaskId = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (!selected || selected.task.id !== revealTaskId.current) return;
+    revealTaskId.current = null;
+    detailRef.current?.focus({ preventScroll: true });
+    detailRef.current?.scrollIntoView?.({ block: "start" });
+  }, [selected]);
+
+  const openCard = (id: string) => {
+    revealTaskId.current = id;
+    void inspect(id).catch(() => { if (revealTaskId.current === id) revealTaskId.current = null; });
+  };
 
   useEffect(() => {
     void load().catch(() => {});
@@ -168,11 +182,15 @@ export function KanbanTab() {
             <span className="kanban-lane-count">{statusTasks.length}</span>
           </button>
           {isExpanded && <div className="kanban-lane-content">
-            {visibleTasks.map(task => <article className={`kanban-card${selected?.task.id === task.id ? " selected" : ""}`} key={task.id}>
+            {visibleTasks.map(task => <article className={`kanban-card${selected?.task.id === task.id ? " selected" : ""}`} key={task.id}
+              onClick={event => {
+                if (busy || (event.target as Element).closest("button") || window.getSelection()?.isCollapsed === false) return;
+                openCard(task.id);
+              }}>
               <button className="kanban-drag-handle" aria-label="Drag card" title={`Drag ${task.title} to another lane; select the card for keyboard actions`} disabled={busy} draggable={!busy}
-                onDragStart={event => { dragRef.current = task; setDragged(task); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("application/x-terminai-kanban-task", task.id); }}
+                onDragStart={event => { dragRef.current = task; setDragged(task); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("application/x-terminai-kanban-task", task.id); event.dataTransfer.setData("text/plain", task.id); }}
                 onDragEnd={() => { dragRef.current = null; setDragged(null); }}><svg width="12" height="18" viewBox="0 0 12 18" aria-hidden="true" fill="currentColor">{[4, 9, 14].flatMap(y => [3, 9].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.2" />))}</svg></button>
-              <button className="kanban-card-open" disabled={busy} onClick={() => void inspect(task.id).catch(() => {})}><strong>{task.title}</strong></button>
+              <button className="kanban-card-open" disabled={busy} onClick={() => openCard(task.id)}><strong>{task.title}</strong></button>
               {task.result && <p className="kanban-selectable">{task.result}</p>}
               <small>{task.assignedAgent || "Unassigned"}</small>
             </article>)}
@@ -182,7 +200,7 @@ export function KanbanTab() {
       })}
     </div>
 
-    {selected && <aside className="kanban-detail kanban-selectable" aria-busy={busy}>
+    {selected && <aside ref={detailRef} tabIndex={-1} className="kanban-detail kanban-selectable" aria-label="Task details" aria-busy={busy}>
       <header><div><h2>{selected.task.title}</h2><span>{label(selected.task.status)} · {selected.task.assignedAgent || "Unassigned"}</span></div>
         <div className="kanban-actions" role="group" aria-label="Task actions">
           {selected.task.status !== "ready" && <button disabled={busy} onClick={() => move(selected, "ready")}>{selected.task.status === "running" ? "Stop & requeue" : "Move to Ready"}</button>}
@@ -194,6 +212,7 @@ export function KanbanTab() {
       </header>
       {busy && pendingLabel && <p role="status">{pendingLabel}</p>}
       {selected.task.details && <p className="kanban-prose">{selected.task.details}</p>}
+      {selected.task.paneContext && <><h3>Pasted terminal context</h3><p className="kanban-prose">{selected.task.paneContext}</p></>}
       {selected.task.status === "review" && selected.runs[0]?.error && <p role="status">{selected.runs[0].error}</p>}
       {selected.task.result && <>
         <h3>{selected.task.status === "review" ? "Provisional result — review required" : "Result"}</h3>
