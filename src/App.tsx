@@ -1789,7 +1789,7 @@ export default function App() {
         <UpdateNotification />
       </ErrorBoundary>
       <ErrorBoundary componentName="Settings">
-        <Settings isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+        <Settings isOpen={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)} />
       </ErrorBoundary>
       <CommandPalette
         open={paletteOpen}

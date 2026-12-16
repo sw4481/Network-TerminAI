@@ -1,0 +1,40 @@
+.chat-command-menu,
+.chat-command-help {
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  padding: 8px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.chat-command-menu [role="listbox"],
+.chat-command-help {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.chat-command-menu [role="option"] {
+  padding: 8px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.chat-command-menu [aria-selected="true"] {
+  background: var(--accent-subtle);
+  outline: 1px solid var(--border-default);
+}
+
+.chat-command-menu span,
+.chat-command-menu small {
+  display: block;
+}
+
+.chat-command-menu small,
+.chat-command-menu p {
+  color: var(--text-secondary);
+}
+
+.chat-command-help dt { font-weight: 600; margin-top: 8px; }
+.chat-command-help dd { margin-left: 0; }

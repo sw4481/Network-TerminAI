@@ -19,6 +19,15 @@ export function beginAttentionSelection(tabId: string): number {
   selections.set(tabId, next);
   return next;
 }
+/** Share the per-tab native write order with the chat picker and slash selection. */
+export async function persistAgentSelection(tabId: string, agentId: string, owns: () => boolean): Promise<void> {
+  const previous = bindingWrites.get(tabId);
+  const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
+    if (owns()) await agentSessionSet(tabId, agentId);
+  });
+  bindingWrites.set(tabId, write);
+  try { await write; } finally { if (bindingWrites.get(tabId) === write) bindingWrites.delete(tabId); }
+}
 /** Source-close only. Ordinary selection changes must not clean publisher queues. */
 export function cleanupAttentionNavigationSource(source: AttentionSource): void {
   if (source.kind === 'agent_panel') selections.delete(source.tab_id);
@@ -126,13 +135,7 @@ export async function focusAttentionSource(payload: AttentionActivation, openAge
         if (!tabExists(source.tab_id) && getAttentionSelectionRevision(source.tab_id) === selection) selections.delete(source.tab_id);
         return false;
       }
-      // Serialize only existing writes for this tab, so late A cannot persist over B.
-      const previous = bindingWrites.get(source.tab_id);
-      const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
-        if (owns()) await agentSessionSet(source.tab_id, source.agent_id);
-      });
-      bindingWrites.set(source.tab_id, write);
-      try { await write; } finally { if (bindingWrites.get(source.tab_id) === write) bindingWrites.delete(source.tab_id); }
+      await persistAgentSelection(source.tab_id, source.agent_id, owns);
       if (!owns()) return false;
       useAgentsStore.getState().setActiveAgent(source.tab_id, source.agent_id);
       useTabs.getState().setActive(source.tab_id);

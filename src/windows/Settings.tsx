@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ImportMcpServer } from "../components/ImportMcpServer";
 import { SkillsList } from "../components/SkillsList";
 import { SkillDetail } from "../components/SkillDetail";
@@ -62,6 +62,7 @@ import { getSettingsTabGroups, type SettingsTabId } from "./settingsTabs";
 type SettingsProps = {
   isOpen: boolean;
   onClose: () => void;
+  onOpen?: () => void;
 };
 
 type AIProvider = "anthropic" | "openai" | "google" | "vllm" | "ollama" | "nvidia";
@@ -115,8 +116,32 @@ const PROVIDER_MODELS: Record<AIProvider, string[]> = {
   ],
 };
 
-export function Settings({ isOpen, onClose }: SettingsProps) {
+export function Settings({ isOpen, onClose, onOpen }: SettingsProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>("general");
+  const [builderVisited, setBuilderVisited] = useState(false);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = returnFocusRef.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    returnFocusRef.current = null;
+    settingsRef.current?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, [isOpen]);
+  useEffect(() => {
+    const navigate = (event: Event) => {
+      if (!onOpen || (event as CustomEvent<{ tab?: string }>).detail?.tab !== "customIntegrations") return;
+      if (!isOpen) returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setActiveTab("customIntegrations");
+      onOpen();
+      settingsRef.current?.focus();
+    };
+    window.addEventListener("ccie:open-settings", navigate);
+    return () => window.removeEventListener("ccie:open-settings", navigate);
+  }, [onOpen, isOpen]);
+  useEffect(() => {
+    if (activeTab === "customIntegrations") setBuilderVisited(true);
+  }, [activeTab]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [showImport, setShowImport] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -516,14 +541,14 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen && !builderVisited) return null;
 
   return (
-    <div className="settings-overlay" onClick={onClose}>
-      <div className="settings-window" onClick={(e) => e.stopPropagation()}>
+    <div className="settings-overlay" hidden={!isOpen} style={!isOpen ? { display: "none" } : undefined} onClick={onClose}>
+      <div ref={settingsRef} className="settings-window" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         <div className="settings-header">
           <h1>Settings</h1>
-          <button className="close-btn" onClick={onClose}>
+          <button className="close-btn" aria-label="Close settings" onClick={onClose}>
             ✕
           </button>
         </div>
@@ -1116,7 +1141,8 @@ export function Settings({ isOpen, onClose }: SettingsProps) {
 
         {activeTab === "stealthwatch" && <StealthwatchSettingsTab />}
         {activeTab === "ise" && <IseSettingsTab />}
-        {activeTab === "customIntegrations" && <CustomIntegrationsSettingsTab />}
+        {/* Keep the builder's unsaved work and tracked jobs when navigating or hiding Settings. */}
+        {(builderVisited || activeTab === "customIntegrations") && <div hidden={activeTab !== "customIntegrations"}><CustomIntegrationsSettingsTab /></div>}
         {activeTab === "vendorKeywords" && <VendorKeywordsSettingsTab />}
         {activeTab === "cml" && <CmlSettingsTab />}
         {activeTab === "catalyst_center" && <CatalystCenterSettingsTab />}

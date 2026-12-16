@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import remarkGfm from "remark-gfm";
 import { useChatStore, chatKey } from "../state/chatStore";
 import { createAttentionRun, type AttentionRun } from "../features/attention/attention";
-import { beginAttentionSelection, getAttentionSelectionRevision } from "../features/attention/navigation";
+import { beginAttentionSelection, getAttentionSelectionRevision, persistAgentSelection } from "../features/attention/navigation";
 import { useAgentsStore } from "../state/agentsStore";
 import { useCopilotCanvas } from "../state/copilotCanvasStore";
 import { CanvasContextBuilder, type CanvasRequest, type CanvasRun } from "../lib/copilotCanvas";
@@ -20,7 +20,6 @@ import {
 import {
   agentChatStream,
   agentsList,
-  agentSessionSet,
   agentSessionGet,
   agentApproveTool,
   agentChatCancel,
@@ -62,6 +61,8 @@ import {
   shouldRenderAgentMessage,
 } from "./AgentWorkingIndicator";
 import "./AgentSourcesDrawer.css";
+import { chatCommands, commandRestriction, parseChatCommand, type ChatCommand } from "../lib/chatCommands";
+import "./ChatCommands.css";
 
 interface CodeBlockState {
   id: string;
@@ -192,6 +193,27 @@ type AgentPanelProps = {
 
 export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: AgentPanelProps) {
   const [input, setInput] = useState("");
+  const [dismissedCommandToken, setDismissedCommandToken] = useState<string | null>(null);
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [commandFeedback, setCommandFeedback] = useState("");
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<{ tabId: string; agentId: string; text: string } | null>(null);
+  const [bindings, setBindings] = useState<Record<string, { revision: number; agentId: string; pending: boolean; error?: string }>>({});
+  const agentPickerRef = useRef<HTMLSelectElement>(null);
+  const commandMenuId = useId();
+  const commandToken = input.match(/^\s*\/([a-z0-9-]*)(?:\s|$)/i);
+  const commandOptions = commandToken ? chatCommands.filter(command =>
+    `${command.name} ${command.description}`.toLowerCase().includes(commandToken[1].toLowerCase())) : [];
+  const commandMenuOpen = Boolean(commandToken && dismissedCommandToken !== commandToken[1].toLowerCase() && commandOptions.length);
+  const selectedCommand = commandOptions[commandIndex % commandOptions.length];
+  const completeCommand = (command: ChatCommand) => {
+    const draft = input.replace(/^(\s*)\/\S*/, `$1/${command.name}`);
+    const next = /\s$/.test(draft) || /\s/.test(draft.trim()) ? draft : `${draft} `;
+    setInput(next);
+    setDismissedCommandToken(command.name);
+    inputRef.current?.focus();
+  };
   const [isListening, setIsListening] = useState(false);
   const [dictationStatus, setDictationStatus] = useState("");
   const dictationTabRef = useRef(tabId);
@@ -217,6 +239,8 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     !canvasMode && tabId ? s.activeAgentByTab[tabId] ?? DEFAULT_AGENT_ID : DEFAULT_AGENT_ID
   );
   const setActiveAgent = useAgentsStore((s) => s.setActiveAgent);
+  const tabBinding = tabId ? bindings[tabId] : undefined;
+  const bindingState = tabBinding?.agentId === activeAgentForTab ? tabBinding : undefined;
 
   // Composite in-memory bucket key: separates conversation per (tab, agent).
   const bucketKey = tabId ? chatKey(tabId, activeAgentForTab) : null;
@@ -428,15 +452,30 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       .finally(finishHydration);
   }, [tabId, bucketKey, persistAgentId, loadMessages, canvasMode]);
 
-  const handleAgentChange = async (newAgentId: string) => {
+  const handleAgentChange = (newAgentId: string): Promise<void> | undefined => {
     if (!tabId || canvasMode) return;
-    beginAttentionSelection(tabId);
-    setActiveAgent(tabId, newAgentId);
-    try {
-      await agentSessionSet(tabId, newAgentId);
-    } catch (e) {
-      console.error("Failed to persist agent session:", e);
+    if (newAgentId !== "general" && !useAgentsStore.getState().agents.some(agent => agent.id === newAgentId)) {
+      setCommandFeedback(`Unknown agent: ${newAgentId}. Use /agent to choose from the picker.`);
+      return;
     }
+    const revision = beginAttentionSelection(tabId);
+    setActiveAgent(tabId, newAgentId);
+    setBindings(current => ({ ...current, [tabId]: { revision, agentId: newAgentId, pending: true } }));
+    // Ordinary chat reads its agent from the native tab binding. Share ordering
+    // with attention navigation and wait for acknowledgement before dispatch.
+    return persistAgentSelection(tabId, newAgentId, () => getAttentionSelectionRevision(tabId) === revision).then(() => {
+      // A superseded/skipped write is not confirmation of the visible selection.
+      if (getAttentionSelectionRevision(tabId) !== revision) return;
+      setBindings(current => {
+        if (current[tabId]?.revision !== revision) return current;
+        const next = { ...current }; delete next[tabId]; return next;
+      });
+    }, e => {
+      setBindings(current => current[tabId]?.revision !== revision ? current : {
+        ...current, [tabId]: { revision, agentId: newAgentId, pending: false, error: "Agent binding could not be saved. Select the agent again before sending." },
+      });
+      console.error("Failed to persist agent session:", e);
+    });
   };
 
   const handleClearChat = async () => {
@@ -503,15 +542,11 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
         attachTerminal?: boolean;
       }>;
       const { agentId, message, selection, autoSend, attachTerminal } = customEvent.detail;
-      if (!tabId || (canvasMode && agentId !== DEFAULT_AGENT_ID)) return;
+      if (!tabId || (canvasMode && agentId !== DEFAULT_AGENT_ID) || (autoSend && awaitingCanvasHistory)) return;
       if (!isOpen) onToggle();
-      // Set active agent for this tab (in-memory + persist)
-      beginAttentionSelection(tabId);
-      setActiveAgent(tabId, agentId);
+      // Use the same persisted tab binding as the normal picker.
+      const binding = handleAgentChange(agentId);
       setTerminalAttachRequested(Boolean(attachTerminal));
-      agentSessionSet(tabId, agentId).catch((err) =>
-        console.error("Failed to persist agent session:", err)
-      );
       // Build input text
       let text = message ?? "";
       if (selection) {
@@ -519,11 +554,11 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
           (text ? text + "\n\n" : "") +
           `Context:\n\`\`\`\n${selection}\n\`\`\``;
       }
-      if (autoSend && text.trim()) {
-        // Bypass the input state race — send directly.
-        handleSend(text);
+      setInput(text);
+      if (autoSend && text.trim() && (binding || canvasMode)) {
+        // Dispatch after selection renders, so the visible agent and run target agree.
+        setPendingSubmission({ tabId, agentId, text });
       } else {
-        setInput(text);
         setTimeout(() => {
           inputRef.current?.focus();
           if (inputRef.current) {
@@ -551,12 +586,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       // Only respond if this is the target tab
       if (!tabId || tabId !== eventTabId || (canvasMode && agentId !== DEFAULT_AGENT_ID)) return;
       if (!isOpen) onToggle();
-      // Set active agent for this tab
-      beginAttentionSelection(tabId);
-      setActiveAgent(tabId, agentId);
-      agentSessionSet(tabId, agentId).catch((err) =>
-        console.error("Failed to persist agent session:", err)
-      );
+      void handleAgentChange(agentId);
       // Prefill the input
       setInput(message);
       setTimeout(() => {
@@ -1075,7 +1105,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     }
   };
 
-  const handleSend = async (e?: FormEvent | string) => {
+  const handleSend = async (e?: FormEvent | string, asText = false) => {
     setDictationStatus("");
     // If called with a string, treat as an override message (bypasses the input state race)
     let userMessage: string;
@@ -1085,10 +1115,54 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
       e?.preventDefault();
       userMessage = input.trim();
     }
-    const terminalRequest = parseTerminalAttachmentRequest(
-      userMessage,
-      terminalAttachRequested,
-    );
+    const commandInvocation = asText ? null : parseChatCommand(userMessage);
+    if (commandInvocation) {
+      setDismissedCommandToken(commandToken?.[1].toLowerCase() ?? null);
+      const command = chatCommands.find(item => item.name === commandInvocation.name);
+      const reject = (message: string) => { setCommandFeedback(message); inputRef.current?.focus(); };
+      if (!command) {
+        reject(`Unknown command /${commandInvocation.name}. Try /help, /agent, /history, /builder or /terminal, or send this literally.`);
+        return;
+      }
+      const restriction = commandRestriction(command, canvasMode, activeAgentForTab);
+      if (restriction) { reject(restriction); return; }
+      if (command.name === "terminal" && !commandInvocation.arguments.trim()) {
+        reject("/terminal requires a request. Add what you want Network Architect to investigate.");
+        return;
+      }
+      if (!["agent", "terminal"].includes(command.name) && commandInvocation.arguments.trim()) {
+        reject(`/${command.name} takes no arguments. Remove the extra text or Send as text.`);
+        return;
+      }
+      setCommandFeedback("");
+      if (command.name === "help") { setHelpOpen(true); return; }
+      if (command.name === "history") { setHistoryOpen(true); return; }
+      if (command.name === "builder") {
+        window.dispatchEvent(new CustomEvent("ccie:open-settings", { detail: { tab: "customIntegrations" } }));
+        return;
+      }
+      if (command.name === "agent") {
+        if (!tabId || streaming || awaitingCheckpoint) { reject("Wait for the current run or approval to settle before changing agents."); return; }
+        if (!commandInvocation.arguments.trim()) {
+          setAgentPickerOpen(true);
+          agentPickerRef.current?.focus();
+          return;
+        }
+        const name = commandInvocation.arguments.trim().toLowerCase();
+        const matches = agents.filter(agent => [agent.id, agent.name, agentDisplayName(agent.name, agent.id)].some(value => value.toLowerCase() === name));
+        if (name === "general" && !matches.length) matches.push({ id: "general" } as typeof agents[number]);
+        if (matches.length !== 1) { reject(`Unknown agent or ambiguous name: ${commandInvocation.arguments}. Use /agent to choose from the picker.`); return; }
+        await handleAgentChange(matches[0].id);
+        return;
+      }
+    }
+    if (bindingState) {
+      setCommandFeedback(bindingState.error ?? "Waiting for the agent's native tab binding. Nothing sent; submit again once it settles.");
+      return;
+    }
+    const terminalRequest = asText
+      ? { message: userMessage, requested: terminalAttachRequested }
+      : parseTerminalAttachmentRequest(userMessage, terminalAttachRequested);
     userMessage = terminalRequest.message;
     if (!userMessage || !tabId || !bucketKey || streaming || awaitingCanvasHistory || fileBusy) return;
     const existingTurn = reactCodeTurns.current[bucketKey];
@@ -1482,6 +1556,18 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     }
   };
 
+  useEffect(() => {
+    if (!pendingSubmission) return;
+    if (pendingSubmission.tabId !== tabId || pendingSubmission.agentId !== activeAgentForTab) {
+      setPendingSubmission(null);
+      setCommandFeedback("Queued submission cancelled because the conversation changed; nothing sent. Review the retained draft before submitting.");
+      return;
+    }
+    if (awaitingCanvasHistory || bindingState?.pending) return;
+    setPendingSubmission(null);
+    void handleSend(pendingSubmission.text);
+  }, [pendingSubmission, tabId, activeAgentForTab, awaitingCanvasHistory, bindingState, handleSend]);
+
   const handleToolApproval = async (
     toolCallId: string,
     action: "run" | "reject",
@@ -1540,6 +1626,24 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (commandMenuOpen && !e.shiftKey) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setCommandIndex(current => (current + (e.key === "ArrowDown" ? 1 : commandOptions.length - 1)) % commandOptions.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        completeCommand(selectedCommand);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissedCommandToken(commandToken?.[1].toLowerCase() ?? null);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!isListening) handleSend();
@@ -1706,10 +1810,14 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
               </div>
             </div>
             <select
+              ref={agentPickerRef}
+              size={agentPickerOpen ? Math.min(8, agents.length + 1) : undefined}
+              onBlur={() => setAgentPickerOpen(false)}
               value={activeAgentForTab}
-              onChange={(e) => handleAgentChange(e.target.value)}
+              onChange={(e) => { setAgentPickerOpen(false); void handleAgentChange(e.target.value); }}
               disabled={!tabId || canvasMode}
               title="Active agent for this tab"
+              aria-label="Active agent for this tab"
               style={{
                 marginTop: "6px",
                 width: "100%",
@@ -1940,6 +2048,35 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             {fileError && <p role="alert">{fileError}</p>}
           </section>}
           {activeAgentForTab === "network-architect" && <p className="custom-integration-files-help">For files, select the integration’s standalone agent above, attach the file, then return to Architect. Only opted-in integrations can use the staged metadata here.</p>}
+          {commandFeedback && <div className="chat-command-feedback">
+            <p role="alert">{commandFeedback}</p>
+            <button type="button" disabled={streaming || awaitingCheckpoint || !tabId || isListening} onClick={() => { setCommandFeedback(""); void handleSend(undefined, true); }}>Send as text</button>
+          </div>}
+          {helpOpen && <section className="chat-command-help" role="region" aria-label="Command help">
+            <button type="button" onClick={() => { setHelpOpen(false); inputRef.current?.focus(); }}>Close command help</button>
+            <h4>Chat commands</h4>
+            <p>Choose a command to fill the draft, then submit separately. Angle brackets require input; square brackets are optional. Selection never approves an action.</p>
+            <dl>{chatCommands.map(command => <Fragment key={command.name}>
+              <dt>/{command.name} {command.hint} · {command.kind}</dt>
+              <dd>{command.description} {commandRestriction(command, canvasMode, activeAgentForTab)}<br />Example: <code>{command.example}</code></dd>
+            </Fragment>)}</dl>
+          </section>}
+          {commandMenuOpen && <div className="chat-command-menu">
+            <div id={commandMenuId} role="listbox" aria-label="Chat commands">
+              {commandOptions.map((command, index) => <div
+                key={command.name} id={`${commandMenuId}-${command.name}`} role="option"
+                aria-selected={command === selectedCommand}
+                onMouseDown={event => event.preventDefault()}
+                onMouseMove={() => setCommandIndex(index)}
+                onClick={() => completeCommand(command)}
+              >
+                <strong>/{command.name} {command.hint}</strong> · {command.kind}
+                <span>{command.description}</span>
+                <small>{commandRestriction(command, canvasMode, activeAgentForTab) ?? "Available"}</small>
+              </div>)}
+            </div>
+            <p role="status">{commandOptions.length} commands. Selected /{selectedCommand.name}. {commandRestriction(selectedCommand, canvasMode, activeAgentForTab) ?? "Available"}. Arrows navigate; Tab or Enter fills the draft; Escape dismisses.</p>
+          </div>}
           <form className="agent-input" onSubmit={handleSend} aria-busy={awaitingCanvasHistory}>
             {activeAgentForTab === "network-architect" && (
               <button
@@ -1967,8 +2104,16 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             <textarea
               ref={inputRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value.match(/^\s*\/(\S*)/)?.[1].toLowerCase() !== commandToken?.[1].toLowerCase()) setDismissedCommandToken(null);
+                setPendingSubmission(null);
+                setInput(e.target.value); setCommandIndex(0); setCommandFeedback("");
+              }}
               onKeyDown={handleKeyDown}
+              aria-label="Agent message"
+              aria-haspopup="listbox"
+              aria-controls={commandMenuOpen ? commandMenuId : undefined}
+              aria-activedescendant={commandMenuOpen ? `${commandMenuId}-${selectedCommand.name}` : undefined}
               placeholder="Ask about your terminal..."
               disabled={streaming || awaitingCheckpoint || !tabId}
               readOnly={isListening}
