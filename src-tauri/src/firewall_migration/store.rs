@@ -78,7 +78,15 @@ fn changed(count: usize) -> Result<()> {
 #[derive(Clone, Copy)]
 pub enum Owner {
     Snapshot,
+    #[allow(
+        dead_code,
+        reason = "Retained revision ownership for explicit artifact records"
+    )]
     Revision,
+    #[allow(
+        dead_code,
+        reason = "Retained run ownership for explicit artifact records"
+    )]
     Run,
 }
 impl Owner {
@@ -91,6 +99,10 @@ impl Owner {
     }
 }
 #[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "Retained explicit approval action vocabulary; not automatic approval"
+)]
 pub enum Action {
     ReviewConversion,
     Stage,
@@ -100,6 +112,10 @@ pub enum Action {
     Cleanup,
 }
 impl Action {
+    #[allow(
+        dead_code,
+        reason = "Retained action serialization for explicit approval references"
+    )]
     fn name(self) -> &'static str {
         match self {
             Self::ReviewConversion => "review_conversion",
@@ -119,6 +135,10 @@ pub enum JobState {
     Cancelled,
 }
 impl JobState {
+    #[allow(
+        dead_code,
+        reason = "Retained explicit job-state serialization for checkpoint writes"
+    )]
     fn name(self) -> &'static str {
         match self {
             Self::Running => "running",
@@ -200,12 +220,20 @@ pub struct Job {
     pub state: JobState,
 }
 #[derive(Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "Retained checkpoint metadata for explicit recovery inspection"
+)]
 pub struct Checkpoint {
     pub sequence: u32,
     pub artifact_id: String,
     pub state: JobState,
 }
 #[derive(Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "Retained deletion blockers for explicit inspection, not automatic deletion"
+)]
 pub struct DeletionBlockers {
     pub active_or_uncertain_jobs: u64,
     pub incomplete_artifacts: u64,
@@ -258,6 +286,10 @@ fn job_row(conn: &Connection, project_id: &str, run_id: &str) -> Result<Job> {
 
 /// Count seam for native guards that already hold the connection: no recursive mutex lock.
 /// Includes every project state; query failure must never be treated as zero references.
+#[allow(
+    dead_code,
+    reason = "Retained envelope count for diagnostics, never vault deletion authorization"
+)]
 pub fn envelope_reference_count(conn: &Connection, envelope_id: &str) -> Result<u64> {
     // Foreign vault IDs retain their existing TEXT/exact-lookup contract.
     Ok(conn.query_row(
@@ -352,6 +384,10 @@ impl Store {
     }
     /// Counts ALL project references, including pending deletion, even before blob creation.
     /// Caller MUST check before any external keyring deletion/replacement (FK alone is late).
+    #[allow(
+        dead_code,
+        reason = "Retained envelope references for diagnostics, not vault deletion authority"
+    )]
     pub fn envelope_references(&self, envelope_id: &str) -> Result<u64> {
         envelope_reference_count(&self.conn.lock(), envelope_id)
     }
@@ -419,6 +455,10 @@ impl Store {
         artifact_row(&self.conn.lock(), project_id, artifact_id)
     }
     /// Stable ID cursor, at most 128 rows. Never resumes, deletes or publishes anything.
+    #[allow(
+        dead_code,
+        reason = "Retained recovery enumeration; no automatic replay"
+    )]
     pub fn incomplete_publications(
         &self,
         project_id: &str,
@@ -475,6 +515,10 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit revision write; not automatic publication"
+    )]
     pub fn append_revision(
         &self,
         project_id: &str,
@@ -525,6 +569,10 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit manifest metadata write, not automatic approval"
+    )]
     pub fn record_manifest(
         &self,
         project_id: &str,
@@ -572,6 +620,10 @@ impl Store {
     }
     /// Stores an immutable protected approval REFERENCE, never issues authorization.
     /// Native issuer/semantic body/digest/target verification is a separate future boundary.
+    #[allow(
+        dead_code,
+        reason = "Retained approval-reference metadata write; never grants target authority"
+    )]
     pub fn record_approval_reference(
         &self,
         project_id: &str,
@@ -635,6 +687,10 @@ impl Store {
         id(record_id)?;
         history_row(&self.conn.lock(), project_id, record_id)
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit CAS attempt start; no automatic execution"
+    )]
     pub fn start_attempt(
         &self,
         project_id: &str,
@@ -697,6 +753,10 @@ impl Store {
         Ok(job)
     }
     /// Metadata recovery page only; never schedules or resumes these attempts.
+    #[allow(
+        dead_code,
+        reason = "Retained read-only job recovery enumeration; no automatic replay"
+    )]
     pub fn incomplete_jobs(
         &self,
         project_id: &str,
@@ -721,6 +781,10 @@ impl Store {
         id(run_id)?;
         job_row(&self.conn.lock(), project_id, run_id)
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit job checkpoint write; no automatic replay"
+    )]
     pub fn checkpoint(&self, expected: &Job, artifact_id: &str, state: JobState) -> Result<Job> {
         for value in [
             &expected.project_id,
@@ -767,6 +831,10 @@ impl Store {
         tx.commit()?;
         Ok(job)
     }
+    #[allow(
+        dead_code,
+        reason = "Retained read-only checkpoint history for explicit recovery"
+    )]
     pub fn checkpoints(&self, job: &Job, after_sequence: u32) -> Result<Vec<Checkpoint>> {
         id(&job.project_id)?;
         id(&job.run_id)?;
@@ -799,6 +867,10 @@ impl Store {
     }
     /// Records pending deletion, retaining every key reference, artifact and receipt.
     /// No delete/GC API exists. A zero blocker count is NOT permission to erase history.
+    #[allow(
+        dead_code,
+        reason = "Retained explicit guarded deletion request; never automatically invoked"
+    )]
     pub fn request_deletion(&self, project_id: &str) -> Result<DeletionBlockers> {
         id(project_id)?;
         let mut conn = self.conn.lock();

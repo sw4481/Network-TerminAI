@@ -38,6 +38,13 @@ impl SelectedSource {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    #[cfg_attr(
+        unix,
+        allow(
+            dead_code,
+            reason = "Non-Unix source intake reports unsupported platform"
+        )
+    )]
     Unsupported,
     Cancelled,
     File,
@@ -92,6 +99,10 @@ impl ImportedSource {
     pub fn snapshot_id(&self) -> &str {
         &self.snapshot_id
     }
+    #[allow(
+        dead_code,
+        reason = "Retained imported-source metadata accessor for explicit callers"
+    )]
     pub fn artifact_id(&self) -> &str {
         &self.artifact_id
     }

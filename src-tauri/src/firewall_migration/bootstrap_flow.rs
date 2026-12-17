@@ -71,8 +71,16 @@ pub enum StopOutcome {
 /// Source-free owned failure. NotRecorded means stop CAS/storage failed, NOT that it is safe to retry.
 pub struct Error {
     pub code: Code,
+    #[allow(
+        dead_code,
+        reason = "Retained stop outcome for explicit failure inspection"
+    )]
     pub stop: StopOutcome,
     /// Last locally owned CAS value (or the exact stopped value), never a fetched newer retry.
+    #[allow(
+        dead_code,
+        reason = "Retained locally owned CAS evidence for explicit failure inspection"
+    )]
     pub attempt: Option<Box<Attempt>>,
 }
 impl fmt::Display for Error {
@@ -88,8 +96,20 @@ impl fmt::Debug for Error {
 impl std::error::Error for Error {}
 /// Read-only source result; neither this value nor any cleanup signal grants target authority.
 pub struct SourceResult {
+    #[allow(
+        dead_code,
+        reason = "Retained source attempt for explicit caller inspection"
+    )]
     pub attempt: Attempt,
+    #[allow(
+        dead_code,
+        reason = "Retained source artifact for explicit caller inspection"
+    )]
     pub artifact: ArtifactRef,
+    #[allow(
+        dead_code,
+        reason = "Retained cleanup observation, not approval authority"
+    )]
     pub cleanup: CleanupObservation,
 }
 impl fmt::Debug for SourceResult {
@@ -244,6 +264,10 @@ impl SourceFlow {
         })
     }
     /// One fresh attempt only. Blocking; no automatic resume/replay, target work or plaintext paths.
+    #[allow(
+        dead_code,
+        reason = "Retained explicit source-flow entry point; no automatic launch"
+    )]
     pub fn run(
         &self,
         start: &bootstrap::Start<'_>,

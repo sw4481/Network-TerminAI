@@ -212,6 +212,11 @@ mod unix {
         }
 
         /// Verifies ciphertext descriptor integrity only; NOT AEAD/context authority.
+        #[cfg(test)]
+        #[allow(
+            dead_code,
+            reason = "Descriptor verifier is exercised by the standalone files harness"
+        )]
         pub fn verify(&self, ctx: &Context<'_>, descriptor: &Artifact) -> Result<(), Error> {
             self.read_ciphertext(ctx, descriptor).map(|_| ())
         }

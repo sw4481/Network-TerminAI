@@ -306,11 +306,19 @@ pub struct CleanupObservation {
 }
 impl CleanupObservation {
     /// Every outcome leaves descendant cleanup unconfirmed; inspect group_signal for delivery facts.
+    #[allow(
+        dead_code,
+        reason = "Retained explicit cleanup warning for callers inspecting status"
+    )]
     pub fn warning(self) -> &'static str {
         "FW_BOOTSTRAP_CLEANUP_UNCONFIRMED"
     }
 }
 #[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "Retained deletion blockers for explicit caller inspection, not automatic deletion"
+)]
 pub struct Blockers {
     pub active_attempts: u64,
     pub retained_attempts: u64,
@@ -588,6 +596,10 @@ impl Store {
         id(j)?;
         attempt_row(&self.conn.lock(), p, j)
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit CAS retry API; no automatic replay"
+    )]
     pub fn retry(&self, expected: &Attempt) -> Result<Attempt> {
         id(&expected.project_id)?;
         id(&expected.job_id)?;
@@ -667,6 +679,10 @@ impl Store {
     /// Native caller must first verify real Service bytes AND role body/process/completion.
     /// Metadata checks here are not transferable proof of blob existence, body or issuer.
     /// Legacy metadata-only API: Finished without a cleanup observation leaves cleanup UNKNOWN.
+    #[allow(
+        dead_code,
+        reason = "Retained explicit output-finalization API for standalone callers"
+    )]
     pub fn finish_output(
         &self,
         expected: &Attempt,
@@ -760,6 +776,10 @@ impl Store {
         }
         Ok(self.conn.lock().query_row("SELECT leader_reaped,group_signal FROM fw_migration_bootstrap_cleanup WHERE project_id=?1 AND job_id=?2 AND attempt=?3",params![p,j,n],|r|Ok(CleanupObservation {leader_reaped:r.get(0)?,group_signal:GroupSignal::parse(&r.get::<_,String>(1)?)?})).optional()?)
     }
+    #[allow(
+        dead_code,
+        reason = "Retained explicit stop API; production uses diagnostic stop"
+    )]
     pub fn stop(&self, expected: &Attempt, state: State) -> Result<Attempt> {
         self.stop_with_diagnostic(expected, state, None)
     }
@@ -785,6 +805,10 @@ impl Store {
         Ok(result)
     }
     /// Bounded metadata recovery page; no automatic restart, process cleanup or replay.
+    #[allow(
+        dead_code,
+        reason = "Retained read-only recovery enumeration; no automatic replay"
+    )]
     pub fn incomplete(&self, p: &str, after: Option<&str>) -> Result<Vec<Attempt>> {
         id(p)?;
         if let Some(v) = after {
@@ -807,6 +831,10 @@ impl Store {
         output_row(&self.conn.lock(), p, j, n)
     }
     /// ALL attempt/output references remain retained; even zero active is not erase permission.
+    #[allow(
+        dead_code,
+        reason = "Retained blocker inspection, never automatic deletion authority"
+    )]
     pub fn deletion_blockers(&self, p: &str) -> Result<Blockers> {
         id(p)?;
         let conn = self.conn.lock();

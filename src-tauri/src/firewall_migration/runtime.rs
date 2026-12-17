@@ -84,6 +84,10 @@ pub struct Status {
     pub owned: bool,
     pub cancellation_requested: bool,
     pub result_artifact_id: Option<String>,
+    #[allow(
+        dead_code,
+        reason = "Retained cleanup observation for explicit status inspection"
+    )]
     pub cleanup: Cleanup,
     pub diagnostic: Option<Diagnostic>,
 }

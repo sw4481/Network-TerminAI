@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This runtime harness borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {
@@ -28,6 +32,14 @@ pub mod artifact_store;
 pub mod bootstrap;
 #[path = "../src/firewall_migration/bootstrap_flow.rs"]
 pub mod bootstrap_flow;
+#[cfg_attr(
+    unix,
+    expect(unused_imports, reason = "Runtime harness omits review transport")
+)]
+#[expect(
+    dead_code,
+    reason = "Runtime harness borrows controller without review transport"
+)]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
 #[path = "../src/firewall_migration/runtime.rs"]

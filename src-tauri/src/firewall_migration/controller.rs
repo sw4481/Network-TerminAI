@@ -10,6 +10,13 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Input,
+    #[cfg_attr(
+        unix,
+        allow(
+            dead_code,
+            reason = "Non-Unix controller reports unsupported transport"
+        )
+    )]
     Unsupported,
     Startup,
     Protocol,
@@ -677,9 +684,15 @@ mod unix {
     }
 }
 #[cfg(unix)]
-pub(super) use unix::ReviewTransport;
+pub use unix::Controller;
 #[cfg(unix)]
-pub use unix::{Controller, Session};
+pub(super) use unix::ReviewTransport;
+#[cfg(all(test, unix))]
+#[allow(
+    unused_imports,
+    reason = "Named Session export is used by the standalone controller harness"
+)]
+pub use unix::Session;
 #[cfg(not(unix))]
 pub struct Controller;
 #[cfg(not(unix))]

@@ -4,10 +4,22 @@ pub mod existing_aead;
 pub mod vault {
     pub use crate::existing_aead as aead;
 }
+#[expect(
+    dead_code,
+    reason = "This exit harness borrows the codec without body JSON helpers"
+)]
 #[path = "../src/firewall_migration/analysis_protocol.rs"]
 pub mod analysis_protocol;
 #[path = "../src/firewall_migration/artifact.rs"]
 pub mod artifact;
+#[cfg_attr(
+    unix,
+    expect(unused_imports, reason = "Exit harness omits review transport")
+)]
+#[expect(
+    dead_code,
+    reason = "Exit harness borrows controller without review transport"
+)]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
 pub mod firewall_migration {
