@@ -5,6 +5,29 @@ All notable changes to TerminAI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.26] - 2026-12-17
+
+### Added
+
+- Add protected firewall-migration assessment and review workflows with source-grounded evidence and guarded artifact handling.
+- Add Cisco Secure Access chat and Network Architect integration with a bundled API catalog.
+- Add the Custom Integrations builder for API-backed agents, including documentation discovery, OpenAPI/Swagger import, vault-backed authentication, reviewed activation, and exact native approvals for standalone and Architect-delegated changes.
+- Add draft-first slash-command discovery and shortcuts for help, agent selection, conversation history, the Custom Integrations builder, and explicitly attached Architect terminals.
+- Add Kanban lifecycle actions, review feedback, confirmed cancellation, and task deletion.
+
+### Fixed
+
+- Keep highlighted slash commands visible while navigating, filtering, and wrapping without moving focus out of the message input.
+- Preserve the intended agent, queued request, replacement draft, and saved history through asynchronous selection and attention navigation.
+- Preserve unsaved builder work while refreshing external vault and integration lists on reopening.
+- Restore native Kanban dragging and show complete task instructions, context, and saved results.
+
+### Known limitations
+
+- Slash commands for clearing, stopping, compaction, summaries, model selection, context inspection, and user-command editing remain unavailable pending their implementation tickets.
+- Native Windows UI, DPI, and accessibility acceptance is separate from automated cross-platform checks.
+- macOS builds remain ad-hoc signed and unnotarized.
+
 ## [1.1.25] - 2026-12-01
 
 ### Added
