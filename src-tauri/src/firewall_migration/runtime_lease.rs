@@ -3,8 +3,13 @@ use std::{fs::File, path::Path};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LeaseError {
+    #[cfg_attr(windows, allow(dead_code, reason = "Contention from Unix-only lease"))]
     Busy,
     Unsupported,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Acquisition failure of Unix-only lease")
+    )]
     Unavailable,
 }
 

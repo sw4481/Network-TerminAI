@@ -11,6 +11,10 @@ struct Fixture {
     db: Arc<Mutex<Connection>>,
     envelope: String,
     path: std::path::PathBuf,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Keyring reused by Unix-only restart test")
+    )]
     keyring: Arc<dyn crate::vault::KeyringStore>,
     _directory: tempfile::TempDir,
 }

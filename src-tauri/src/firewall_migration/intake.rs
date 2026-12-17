@@ -20,12 +20,21 @@ use std::{
 #[cfg(unix)]
 use zeroize::Zeroizing;
 
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "Source limit for Unix-only intake")
+)]
 const MAX_SOURCE_BYTES: u64 = 268_435_412;
+#[cfg_attr(windows, allow(dead_code, reason = "Read chunk for Unix-only intake"))]
 const CHUNK: usize = 64 * 1024;
 
 /// Native callback grant only. Not Clone/Deserialize/Debug; never construct from IPC data.
 /// The future trusted-window Rust chooser callback is the issuer, not a path/schema check.
 pub struct SelectedSource {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Selected path for Unix-only intake")
+    )]
     path: PathBuf,
 }
 impl SelectedSource {
@@ -46,14 +55,50 @@ pub enum Error {
         )
     )]
     Unsupported,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake cancellation")
+    )]
     Cancelled,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake file error")
+    )]
     File,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake size error")
+    )]
     TooLarge,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake change error")
+    )]
     Changed,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake text error")
+    )]
     Text,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake envelope error")
+    )]
     Envelope,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake vault error")
+    )]
     Locked,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake metadata error")
+    )]
     Metadata,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only source intake storage error")
+    )]
     Storage,
 }
 impl fmt::Display for Error {
@@ -113,6 +158,10 @@ impl ImportedSource {
         self.byte_length
     }
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "Cancellation for Unix-only intake")
+)]
 fn cancelled(cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Acquire) {
         Err(Error::Cancelled)
@@ -120,6 +169,10 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), Error> {
         Ok(())
     }
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "Service errors for Unix-only intake")
+)]
 fn service_error(error: crate::firewall_migration::service::Error) -> Error {
     use crate::firewall_migration::service::Error as E;
     match error {
@@ -136,13 +189,24 @@ type Hook = Box<dyn Fn(&str, usize) + Send + Sync>;
 mod intake_thread_safety_tests;
 
 pub struct Intake {
+    #[cfg_attr(windows, allow(dead_code, reason = "Native DB for Unix-only intake"))]
     db: Arc<Mutex<Connection>>,
+    #[cfg_attr(windows, allow(dead_code, reason = "Repository for Unix-only intake"))]
     repo: Store,
+    #[cfg_attr(windows, allow(dead_code, reason = "Publication for Unix-only intake"))]
     service: Service,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Vault authority for Unix-only intake")
+    )]
     vault: Arc<VaultLock>,
     // Native caller pins the matching DB/profile. Lease alone grants no source/approval authority.
     _lease: Arc<Lease>,
     #[cfg(test)]
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Observation hook for Unix-only intake")
+    )]
     pub(crate) hook: Option<Hook>,
 }
 impl Intake {
@@ -174,6 +238,7 @@ impl Intake {
             })
         }
     }
+    #[cfg_attr(windows, allow(dead_code, reason = "Observation for Unix-only intake"))]
     fn observe(&self, stage: &str, count: usize) {
         #[cfg(test)]
         if let Some(hook) = &self.hook {

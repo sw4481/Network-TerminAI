@@ -364,6 +364,10 @@ impl Store {
         }
         Ok(Self { conn })
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Project creation from Unix-only intake")
+    )]
     pub fn create_project(
         &self,
         project_id: &str,
@@ -391,6 +395,10 @@ impl Store {
     pub fn envelope_references(&self, envelope_id: &str) -> Result<u64> {
         envelope_reference_count(&self.conn.lock(), envelope_id)
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Owner reservation from Unix-only intake")
+    )]
     pub fn reserve_owner(&self, project_id: &str, owner_id: &str, kind: Owner) -> Result<()> {
         id(project_id)?;
         id(owner_id)?;
@@ -478,6 +486,10 @@ impl Store {
             .map(|value| artifact_row(&conn, project_id, value))
             .collect()
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Snapshot recording from Unix-only intake")
+    )]
     pub fn record_snapshot(
         &self,
         project_id: &str,

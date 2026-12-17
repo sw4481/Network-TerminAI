@@ -8,9 +8,21 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 control cap for Unix-only transport")
+)]
 const CONTROL: usize = 65536;
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 blob cap for Unix-only transport")
+)]
 const BLOB: usize = 16 * 1024 * 1024;
 pub(crate) const ASSESSMENT: usize = 128 * 1024 * 1024;
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 preview cap for Unix-only transport")
+)]
 const PREVIEW: usize = 2 * 1024 * 1024;
 #[derive(Clone, Copy)]
 pub enum Operation {
@@ -21,6 +33,10 @@ pub enum Operation {
     SourceRows,
 }
 impl Operation {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "FWR1 name for Unix-only transport")
+    )]
     fn name(self) -> &'static str {
         match self {
             Self::PrepareInitialInputs => "prepare_initial_inputs",
@@ -29,6 +45,10 @@ impl Operation {
             Self::SourceRows => "source_rows",
         }
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "FWR1 roles for Unix-only transport")
+    )]
     fn roles(self) -> &'static [(&'static str, usize)] {
         match self {
             Self::PrepareInitialInputs => &[("source", BLOB)],
@@ -43,12 +63,20 @@ impl Operation {
             Self::SourceRows => &[("source", BLOB), ("analysis_inputs", BLOB)],
         }
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "FWR1 bound for Unix-only transport")
+    )]
     fn cap(self) -> usize {
         match self {
             Self::Discovery | Self::Assessment | Self::SourceRows => PREVIEW,
             _ => BLOB,
         }
     }
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "FWR1 arguments for Unix-only transport")
+    )]
     fn args(self, args: &Value) -> bool {
         match self {
             Self::PrepareInitialInputs => keys(args, &["context", "selected", "bindUnwrapped"]),
@@ -89,11 +117,19 @@ impl std::fmt::Debug for Received {
         f.write_str("FW_REVIEW_PRIVATE_RESULT")
     }
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 keys for Unix-only transport")
+)]
 fn keys(value: &Value, expected: &[&str]) -> bool {
     value.as_object().is_some_and(|o| {
         o.len() == expected.len() && expected.iter().all(|key| o.contains_key(*key))
     })
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 hashes for Unix-only transport")
+)]
 fn digest(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| {
         s.len() == 64
@@ -101,6 +137,10 @@ fn digest(value: &Value) -> Option<&str> {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 framing for Unix-only transport")
+)]
 fn write_frame(writer: &mut dyn Write, kind: u8, bytes: &[u8]) -> Result<(), Error> {
     writer
         .write_all(b"FWR1")
@@ -110,6 +150,10 @@ fn write_frame(writer: &mut dyn Write, kind: u8, bytes: &[u8]) -> Result<(), Err
         .and_then(|_| writer.flush())
         .map_err(|_| Error::Io)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 framing for Unix-only transport")
+)]
 fn read_frame(
     reader: &mut dyn Read,
     kind: u8,
@@ -132,10 +176,18 @@ fn read_frame(
     reader.read_exact(&mut bytes).map_err(|_| Error::Protocol)?;
     Ok(bytes)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 control for Unix-only transport")
+)]
 fn control(reader: &mut dyn Read) -> Result<Value, Error> {
     let bytes = read_frame(reader, b'J', CONTROL, None)?;
     super::analysis_protocol::strict_body_json(&bytes).map_err(|_| Error::Protocol)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWR1 correlation for Unix-only transport")
+)]
 fn correlated(value: &Value, operation: Operation, id: &str) -> bool {
     value["version"].as_u64() == Some(1)
         && value["operation"] == operation.name()
@@ -144,13 +196,20 @@ fn correlated(value: &Value, operation: Operation, id: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerError {
+    #[cfg_attr(windows, allow(dead_code, reason = "FWR1 error from Unix-only worker"))]
     InvalidRequest,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWR1 error from Unix-only worker"))]
     OperationUnavailable,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWR1 error from Unix-only worker"))]
     PreviewUnavailable,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     Transport(Error),
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Failure from Unix-only review worker")
+    )]
     Worker(WorkerError),
 }
 impl std::fmt::Display for Failure {

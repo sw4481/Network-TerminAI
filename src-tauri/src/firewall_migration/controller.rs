@@ -9,6 +9,10 @@ use std::{
 use zeroize::Zeroizing;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller input validation")
+    )]
     Input,
     #[cfg_attr(
         unix,
@@ -18,14 +22,41 @@ pub enum Error {
         )
     )]
     Unsupported,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller startup error")
+    )]
     Startup,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller protocol error")
+    )]
     Protocol,
+    #[cfg_attr(windows, allow(dead_code, reason = "Unix-only controller I/O error"))]
     Io,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller timeout error")
+    )]
     Timeout,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller cancellation")
+    )]
     Cancelled,
+    #[cfg_attr(windows, allow(dead_code, reason = "Unix-only controller exit error"))]
     Exit,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller cleanup error")
+    )]
     Cleanup,
+    #[cfg_attr(windows, allow(dead_code, reason = "Unix-only controller state error"))]
     State,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller worker error")
+    )]
     Worker(ErrorCode),
 }
 impl fmt::Display for Error {
@@ -54,14 +85,34 @@ impl std::error::Error for Error {}
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy)]
 pub struct Timeouts {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller startup budget")
+    )]
     pub startup: Duration,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only controller overall budget")
+    )]
     pub overall: Duration,
 }
 /// Transport evidence only, not body-schema approval or artifact publication authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupSignal {
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only process-group signal result")
+    )]
     Delivered,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only process-group signal result")
+    )]
     Absent,
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Unix-only process-group signal result")
+    )]
     PermissionUnconfirmed,
 }
 /// Leader has been reaped; group_signal is an attempt outcome, NEVER tree-gone proof.

@@ -629,6 +629,10 @@ impl Store {
         Ok(descriptor)
     }
     /// Ciphertext integrity only, not AEAD/context authority.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Retained for Windows storage harness")
+    )]
     pub fn verify(&self, ctx: &Context<'_>, descriptor: &Artifact) -> Result<(), Error> {
         self.windows.read_ciphertext(ctx, descriptor).map(|_| ())
     }
