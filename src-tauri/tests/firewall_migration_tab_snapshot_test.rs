@@ -9,8 +9,16 @@ fn native_snapshot_roundtrip_preserves_metadata_only_tab_discriminator() {
         CREATE TABLE session_snapshot_tabs (snapshot_id TEXT, tab_id TEXT, tab_order INTEGER);").unwrap();
     let terminal = session::create_tab(&db, "Shell", "/bin/sh", "/tmp/synthetic").unwrap();
     db.execute("INSERT INTO tabs (id, title, shell_cmd, cwd, tab_type) VALUES ('migration', 'Firewall Migration', '', '', 'firewall-migration')", []).unwrap();
-    session::save_session_snapshot(&db, "synthetic", Some("migration"), Some(&[terminal.id.clone(), "migration".into()])).unwrap();
-    let snapshot = session::load_session_snapshot(&db, "synthetic").unwrap().unwrap();
+    session::save_session_snapshot(
+        &db,
+        "synthetic",
+        Some("migration"),
+        Some(&[terminal.id.clone(), "migration".into()]),
+    )
+    .unwrap();
+    let snapshot = session::load_session_snapshot(&db, "synthetic")
+        .unwrap()
+        .unwrap();
     let encoded = serde_json::to_value(&snapshot).unwrap();
     assert_eq!(encoded["tabs"][0]["tab_type"], "terminal");
     assert_eq!(encoded["tabs"][1]["tab_type"], "firewall-migration");
@@ -19,6 +27,7 @@ fn native_snapshot_roundtrip_preserves_metadata_only_tab_discriminator() {
     assert_eq!(encoded["active_tab_id"], "migration");
     let old: session::Tab = serde_json::from_value(serde_json::json!({
         "id": "legacy", "title": "Shell", "shell_cmd": "/bin/sh", "cwd": "", "created_at": 1
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(old.tab_type, "terminal");
 }

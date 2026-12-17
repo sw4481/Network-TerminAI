@@ -105,7 +105,7 @@ fn keys(v: &Value, names: &[&str]) -> Result<()> {
 }
 fn version(v: &Value) -> Result<u64> {
     match v["version"].as_u64() {
-        Some(n @ (1 | 2 | 3)) => Ok(n),
+        Some(n @ (1..=3)) => Ok(n),
         _ => Err(Error),
     }
 }

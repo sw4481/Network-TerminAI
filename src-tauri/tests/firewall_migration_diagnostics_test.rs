@@ -110,11 +110,7 @@ impl Fixture {
     fn runtime_with(&self, code: &str, db: Arc<Mutex<Connection>>) -> Arc<runtime::Runtime> {
         use std::os::unix::fs::PermissionsExt;
         let executable = self.root.path().join("trusted-peer");
-        let python = std::path::Path::new(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python")

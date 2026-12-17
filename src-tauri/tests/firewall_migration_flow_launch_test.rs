@@ -29,11 +29,7 @@ mod launch {
         }
     }
     fn runtime() -> PathBuf {
-        PathBuf::from(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python")

@@ -1,8 +1,10 @@
 //! Also an isolated offline library target; all implementation shims are real source files.
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[path = "../src/vault/lock.rs"]
+pub mod existing_lock;
 pub mod vault {
-    pub use crate::existing_aead as aead;
+    pub use crate::{existing_aead as aead, existing_lock::VaultLock};
 }
 #[path = "../src/courses/artifacts.rs"]
 pub mod course_artifacts;

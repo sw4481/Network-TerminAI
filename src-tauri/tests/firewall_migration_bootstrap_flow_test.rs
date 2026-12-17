@@ -56,11 +56,7 @@ mod tests {
     use zeroize::Zeroizing;
     const SOURCE: &[u8] = b"config vdom\nedit blue\nconfig firewall address\n edit FLOW_CONFIG_SENTINEL\n  set subnet 192.0.2.1 255.255.255.255\n next\nend\nnext\nend\n";
     fn runtime() -> PathBuf {
-        PathBuf::from(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python")

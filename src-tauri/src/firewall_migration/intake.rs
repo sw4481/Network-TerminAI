@@ -1,15 +1,13 @@
 //! Native-only selected-source intake. No chooser, IPC, source authentication or job start.
+#[cfg(unix)]
+use crate::firewall_migration::{service::Publication, store::Owner};
 use crate::{
-    firewall_migration::{
-        files,
-        runtime_lease::Lease,
-        service::{Publication, Service},
-        store::{Owner, Store},
-    },
+    firewall_migration::{files, runtime_lease::Lease, service::Service, store::Store},
     vault::VaultLock,
 };
 use parking_lot::Mutex;
 use rusqlite::Connection;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
@@ -19,6 +17,7 @@ use std::{
         Arc,
     },
 };
+#[cfg(unix)]
 use zeroize::Zeroizing;
 
 const MAX_SOURCE_BYTES: u64 = 268_435_412;

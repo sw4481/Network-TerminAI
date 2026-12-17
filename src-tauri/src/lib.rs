@@ -112,7 +112,7 @@ mod firewall_migration_app_integration_tests;
 #[path = "firewall_migration_shutdown_tests.rs"]
 mod firewall_migration_shutdown_tests;
 
-#[cfg(all(debug_assertions, unix))]
+#[cfg(any(test, all(debug_assertions, unix)))]
 mod migration_path_trust;
 
 #[cfg(test)]

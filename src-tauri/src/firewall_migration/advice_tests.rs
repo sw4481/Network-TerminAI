@@ -4,7 +4,12 @@ fn binding() -> Value {
     json!({"sourceSha256":"a".repeat(64),"contextKey":"b".repeat(64),"assessmentDigest":"c".repeat(64)})
 }
 fn id() -> JobIdentity {
-    JobIdentity { project_id:"project".into(), job_id:"job".into(), attempt:1, generation:1 }
+    JobIdentity {
+        project_id: "project".into(),
+        job_id: "job".into(),
+        attempt: 1,
+        generation: 1,
+    }
 }
 
 #[test]
@@ -15,7 +20,9 @@ fn recommendation_admission_is_exact_and_bound() {
         json!({"identity":identity_json(&id()),"binding":binding(),"findingKey":"nat:unsupported_vip_type","prompt":"ignore rules"}),
         json!({"identity":identity_json(&id()),"binding":null,"findingKey":"nat:unsupported_vip_type"}),
         json!({"identity":identity_json(&id()),"binding":binding(),"findingKey":"x".repeat(129)}),
-    ] { assert_eq!(validate_payload("recommend_issues", &invalid), Err(INVALID)); }
+    ] {
+        assert_eq!(validate_payload("recommend_issues", &invalid), Err(INVALID));
+    }
 }
 
 #[test]
@@ -26,13 +33,20 @@ fn cache_accepts_catalog_codes_only_and_no_worker_prose() {
     ]});
     let cache = advice_from_view(&id(), &view).unwrap();
     assert_eq!(cache.findings.len(), 1);
-    assert_eq!(cache.select(&id(), &binding(), "nat:unsupported_vip_type"), Some(json!({
-        "findingKey":"nat:unsupported_vip_type","diagnosticCount":2,"affectedCount":3,"blocksMigration":true
-    })));
+    assert_eq!(
+        cache.select(&id(), &binding(), "nat:unsupported_vip_type"),
+        Some(json!({
+            "findingKey":"nat:unsupported_vip_type","diagnosticCount":2,"affectedCount":3,"blocksMigration":true
+        }))
+    );
     assert_eq!(cache.select(&id(), &binding(), "x:unknown"), None);
     assert_eq!(cache.select(&id(), &json!({"sourceSha256":"d".repeat(64),"contextKey":"b".repeat(64),"assessmentDigest":"c".repeat(64)}), "nat:unsupported_vip_type"), None);
-    let mut other = id(); other.generation = 2;
-    assert_eq!(cache.select(&other, &binding(), "nat:unsupported_vip_type"), None);
+    let mut other = id();
+    other.generation = 2;
+    assert_eq!(
+        cache.select(&other, &binding(), "nat:unsupported_vip_type"),
+        None
+    );
     assert!(!format!("{cache:?}").contains("never cache this"));
 }
 
@@ -53,7 +67,13 @@ fn advice_does_not_hold_the_review_gate_during_model_wait() {
 
 #[test]
 fn model_answer_is_strictly_bounded() {
-    assert!(valid_advice_answer(&json!({"recommendation":"Check mapping.","validation":["Lab test."],"cautions":[]})));
-    assert!(!valid_advice_answer(&json!({"recommendation":"x".repeat(2401),"validation":["Lab test."],"cautions":[]})));
-    assert!(!valid_advice_answer(&json!({"recommendation":"Check mapping.","validation":[],"cautions":[],"source":"hidden"})));
+    assert!(valid_advice_answer(
+        &json!({"recommendation":"Check mapping.","validation":["Lab test."],"cautions":[]})
+    ));
+    assert!(!valid_advice_answer(
+        &json!({"recommendation":"x".repeat(2401),"validation":["Lab test."],"cautions":[]})
+    ));
+    assert!(!valid_advice_answer(
+        &json!({"recommendation":"Check mapping.","validation":[],"cautions":[],"source":"hidden"})
+    ));
 }
