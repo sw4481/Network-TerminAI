@@ -214,6 +214,10 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
     .sort((a, b) => commandRank(a) - commandRank(b)) : [];
   const commandMenuOpen = Boolean(commandToken && dismissedCommandToken !== commandToken[1].toLowerCase() && commandOptions.length);
   const selectedCommand = commandOptions[commandIndex % commandOptions.length];
+  const selectedCommandRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (commandMenuOpen) selectedCommandRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [commandMenuOpen, commandQuery, selectedCommand]);
   const completeCommand = (command: ChatCommand) => {
     const draft = input.replace(/^(\s*)\/\S*/, `$1/${command.name}`);
     const next = /\s$/.test(draft) || /\s/.test(draft.trim()) ? draft : `${draft} `;
@@ -2077,6 +2081,7 @@ export function AgentPanel({ tabId, isOpen, onToggle, canvasMode = false }: Agen
             <div id={commandMenuId} role="listbox" aria-label="Chat commands">
               {commandOptions.map((command, index) => <div
                 key={command.name} id={`${commandMenuId}-${command.name}`} role="option"
+                ref={command === selectedCommand ? selectedCommandRef : undefined}
                 aria-selected={command === selectedCommand}
                 onMouseDown={event => event.preventDefault()}
                 onMouseMove={() => setCommandIndex(index)}
