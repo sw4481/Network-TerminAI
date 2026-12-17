@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known limitations
 
 - Slash commands for clearing, stopping, compaction, summaries, model selection, context inspection, and user-command editing remain unavailable pending their implementation tickets.
+- Firewall-migration worker execution is development-only on Unix; packaged releases keep it disabled pending installed-worker attestation.
 - Native Windows UI, DPI, and accessibility acceptance is separate from automated cross-platform checks.
 - macOS builds remain ad-hoc signed and unnotarized.
 
