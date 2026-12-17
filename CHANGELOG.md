@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve the intended agent, queued request, replacement draft, and saved history through asynchronous selection and attention navigation.
 - Preserve unsaved builder work while refreshing external vault and integration lists on reopening.
 - Restore native Kanban dragging and show complete task instructions, context, and saved results.
+- Keep IPv4-mapped IPv6 assessment output canonical across Python patch versions.
 
 ### Known limitations
 

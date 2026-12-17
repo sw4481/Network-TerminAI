@@ -296,7 +296,13 @@ def _ipv6_address(item, values, add):
             if len(digits) <= 3 and int(digits) <= 128:
                 try:
                     address = IPv6Address(parts[0])
-                    network = str(IPv6Network((int(address), int(digits)), strict=False))
+                    subnet = IPv6Network((int(address), int(digits)), strict=False)
+                    mapped = subnet.network_address.ipv4_mapped
+                    if mapped is not None:
+                        value = int(mapped)
+                        network = f'::ffff:{value >> 16:x}:{value & 0xffff:x}/{subnet.prefixlen}'
+                    else:
+                        network = str(subnet)
                     valid = True
                 except ValueError:
                     pass
