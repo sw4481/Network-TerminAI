@@ -431,6 +431,11 @@ async fn tls_service_with(
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+    // Distinct issuer/subject names keep OpenSSL from treating the leaf as self-signed.
+    ca_params.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "TerminAI synthetic fixture root CA",
+    );
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let mut server_params = rcgen::CertificateParams::new(names).unwrap();
