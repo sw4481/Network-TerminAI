@@ -147,6 +147,10 @@ pub enum Message {
 }
 #[derive(Clone, Copy)]
 pub enum Expected<'a> {
+    #[allow(
+        dead_code,
+        reason = "Retained for protocol hello validation in the standalone worker harness"
+    )]
     Hello,
     Ready,
     OutputOrError(&'a OutputSlot),
@@ -555,6 +559,11 @@ pub fn decode_control(
 pub fn read_control<R: Read>(r: &mut R, i: &Identity, e: Expected<'_>) -> Result<Message> {
     decode_control(&read_json_frame(r)?, i, e)
 }
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "Control writer is exercised by the standalone protocol harness"
+)]
 pub fn write_control<W: Write>(w: &mut W, i: &Identity, m: &Message) -> Result<()> {
     write_json_frame(w, &encode_control(i, m)?)
 }

@@ -1,16 +1,16 @@
 //! Native application boundary. This module does not register IPC or grant navigation authority.
 #[cfg(test)]
-#[path = "source_rows_tests.rs"]
-mod source_rows_tests;
+#[path = "advice_tests.rs"]
+mod advice_tests;
 #[cfg(test)]
 #[path = "history_tests.rs"]
 mod history_tests;
 #[cfg(test)]
-#[path = "advice_tests.rs"]
-mod advice_tests;
-#[cfg(test)]
 #[path = "source_evidence_tests.rs"]
 mod source_evidence_tests;
+#[cfg(test)]
+#[path = "source_rows_tests.rs"]
+mod source_rows_tests;
 use super::{
     access::CallerPolicy,
     response::{self, ResponseBinding, ResponseKey, SealedReply},
@@ -47,8 +47,15 @@ pub fn native_ready(package_attested: bool) -> bool {
 }
 
 // Read-only source rows, bounded excerpts and advice checks must not wait on a review worker.
-fn operation_gate<'a>(operation: &str, gate: &'a Mutex<()>) -> Option<parking_lot::MutexGuard<'a, ()>> {
-    (!matches!(operation, "source_rows" | "recommend_issues" | "source_excerpt")).then(|| gate.lock())
+fn operation_gate<'a>(
+    operation: &str,
+    gate: &'a Mutex<()>,
+) -> Option<parking_lot::MutexGuard<'a, ()>> {
+    (!matches!(
+        operation,
+        "source_rows" | "recommend_issues" | "source_excerpt"
+    ))
+    .then(|| gate.lock())
 }
 pub const LOCKED: &str = "FW_MIGRATION_LOCKED";
 pub const STALE: &str = "FW_MIGRATION_STALE";
@@ -68,43 +75,87 @@ struct AdviceContext {
 }
 impl AdviceContext {
     fn select(&self, id: &JobIdentity, binding: &Value, key: &str) -> Option<Value> {
-        if self.identity != *id || self.binding != *binding { return None; }
+        if self.identity != *id || self.binding != *binding {
+            return None;
+        }
         self.findings.iter().find(|row| row.0 == key).map(|row| json!({
             "findingKey":row.0,"diagnosticCount":row.1,"affectedCount":row.2,"blocksMigration":row.3
         }))
     }
 }
 fn valid_binding(binding: &Value) -> bool {
-    binding.as_object().is_some_and(|o| o.len() == 3 &&
-        ["sourceSha256", "contextKey", "assessmentDigest"].iter().all(|k| valid_digest(&binding[*k])))
+    binding.as_object().is_some_and(|o| {
+        o.len() == 3
+            && ["sourceSha256", "contextKey", "assessmentDigest"]
+                .iter()
+                .all(|k| valid_digest(&binding[*k]))
+    })
 }
 fn advice_from_view(id: &JobIdentity, issues: &Value) -> Option<AdviceContext> {
-    if !valid_binding(&issues["binding"]) { return None; }
+    if !valid_binding(&issues["binding"]) {
+        return None;
+    }
     let rows = issues["findings"].as_array()?;
-    if rows.len() > 1024 { return None; }
-    let catalog: Value = serde_json::from_str(include_str!("../../../sidecar/src/ccie_sidecar/firewall_migration/issues_catalog.json")).ok()?;
+    if rows.len() > 1024 {
+        return None;
+    }
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../../sidecar/src/ccie_sidecar/firewall_migration/issues_catalog.json"
+    ))
+    .ok()?;
     let mut findings = Vec::new();
     for row in rows {
         let (Some(key), Some(component), Some(code), Some(count), Some(affected), Some(blocks)) = (
-            row["key"].as_str(), row["component"].as_str(), row["code"].as_str(),
-            row["diagnosticCount"].as_u64(), row["affectedCount"].as_u64(), row["blocksMigration"].as_bool()
-        ) else { return None; };
-        if count > 1_000_000 || affected > 1_000_000 { return None; }
-        if key != format!("{component}:{code}") || key.len() > 128 { return None; }
+            row["key"].as_str(),
+            row["component"].as_str(),
+            row["code"].as_str(),
+            row["diagnosticCount"].as_u64(),
+            row["affectedCount"].as_u64(),
+            row["blocksMigration"].as_bool(),
+        ) else {
+            return None;
+        };
+        if count > 1_000_000 || affected > 1_000_000 {
+            return None;
+        }
+        if key != format!("{component}:{code}") || key.len() > 128 {
+            return None;
+        }
         // Only exact owned catalog entries, never worker prose or examples.
         if catalog.get(key).is_some() && row["aiAvailable"] == true {
-            if findings.iter().any(|item: &(String,u64,u64,bool)| item.0 == key) { return None; }
+            if findings
+                .iter()
+                .any(|item: &(String, u64, u64, bool)| item.0 == key)
+            {
+                return None;
+            }
             findings.push((key.into(), count, affected, blocks));
         }
     }
-    Some(AdviceContext {identity:id.clone(),binding:issues["binding"].clone(),findings})
+    Some(AdviceContext {
+        identity: id.clone(),
+        binding: issues["binding"].clone(),
+        findings,
+    })
 }
 pub fn valid_advice_answer(value: &Value) -> bool {
-    let Some(o) = value.as_object() else { return false; };
-    if o.len() != 3 { return false; }
-    let text = |v: &Value, limit: usize| v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= limit);
-    let list = |v: &Value, minimum: usize| v.as_array().is_some_and(|a| (minimum..=6).contains(&a.len()) && a.iter().all(|x| text(x,512)));
-    text(&value["recommendation"],2400) && list(&value["validation"],1) && list(&value["cautions"],0)
+    let Some(o) = value.as_object() else {
+        return false;
+    };
+    if o.len() != 3 {
+        return false;
+    }
+    let text = |v: &Value, limit: usize| {
+        v.as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= limit)
+    };
+    let list = |v: &Value, minimum: usize| {
+        v.as_array()
+            .is_some_and(|a| (minimum..=6).contains(&a.len()) && a.iter().all(|x| text(x, 512)))
+    };
+    text(&value["recommendation"], 2400)
+        && list(&value["validation"], 1)
+        && list(&value["cautions"], 0)
 }
 
 // Metadata only: opening a listed result still goes through finished()/source_rows vault checks.
@@ -306,7 +357,9 @@ impl Core {
             }
             projects.push(row);
         }
-        let mut history = db.prepare(COMPLETED_ANALYSES_QUERY).map_err(|_| UNAVAILABLE)?;
+        let mut history = db
+            .prepare(COMPLETED_ANALYSES_QUERY)
+            .map_err(|_| UNAVAILABLE)?;
         let mut analyses = history.query_map([], |r| {
             let identity = JobIdentity { project_id: r.get(0)?, job_id: r.get(2)?, attempt: r.get(3)?, generation: r.get(4)? };
             Ok(json!({"identity":identity_json(&identity),"snapshotId":r.get::<_,String>(1)?,"completedAt":r.get::<_,i64>(5)?}))
@@ -648,74 +701,129 @@ impl Core {
         use sha2::{Digest, Sha256};
         let id = identity(&p["identity"])?;
         let a = self.finished(&id)?;
-        if a.kind != Kind::Analyze { return Err(STALE); }
+        if a.kind != Kind::Analyze {
+            return Err(STALE);
+        }
         let source_meta = self.source(&a.project_id, &a.snapshot_id)?;
         if source_meta.id != a.source_artifact_id
             || source_meta.plaintext_sha256 != a.source_sha256
-            || source_meta.plaintext_bytes != a.source_bytes { return Err(STALE); }
+            || source_meta.plaintext_bytes != a.source_bytes
+        {
+            return Err(STALE);
+        }
         let result_id = a.result_artifact_id.as_deref().ok_or(STALE)?;
-        let output = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| STALE)?;
-        let result = self.repo.artifact(&a.project_id, result_id).map_err(|_| STALE)?;
+        let output = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| STALE)?;
+        let result = self
+            .repo
+            .artifact(&a.project_id, result_id)
+            .map_err(|_| STALE)?;
         let project = self.project_unlocked(&a.project_id)?;
-        if a.output_artifact_id != result_id || output.artifact_id != result_id
+        if a.output_artifact_id != result_id
+            || output.artifact_id != result_id
             || output.slot_id != a.output_slot_id
-            || output.format != "source_assessment" || a.output_format != "source_assessment"
-            || result.format != "source_assessment" || result.format_version != 1
+            || output.format != "source_assessment"
+            || a.output_format != "source_assessment"
+            || result.format != "source_assessment"
+            || result.format_version != 1
             || result.state != "finished"
-            || result.owner_kind != "snapshot" || result.owner_id != a.snapshot_id
-            || result.envelope_id != project.envelope_id || result.key_version != project.key_version
+            || result.owner_kind != "snapshot"
+            || result.owner_id != a.snapshot_id
+            || result.envelope_id != project.envelope_id
+            || result.key_version != project.key_version
             || result.plaintext_bytes > review_worker::ASSESSMENT as u64
             || result.plaintext_bytes != output.plaintext_bytes
             || result.plaintext_sha256 != output.plaintext_sha256
             || a.result_sha256.as_deref() != Some(&result.plaintext_sha256)
-            || !valid_digest(&json!(result.plaintext_sha256)) { return Err(STALE); }
+            || !valid_digest(&json!(result.plaintext_sha256))
+        {
+            return Err(STALE);
+        }
         // The finished assessment's canonical plaintext SHA is its questionsView assessmentDigest.
         // Do not decrypt or revalidate its potentially 128 MiB body to page source declarations.
-        let source = self.service.read(&a.project_id, &source_meta.id, &self.cancel)
+        let source = self
+            .service
+            .read(&a.project_id, &source_meta.id, &self.cancel)
             .map_err(|_| UNAVAILABLE)?;
         let inputs = self.inputs(&a)?;
         let inputs_id = a.analysis_inputs_artifact_id.as_deref().ok_or(STALE)?;
-        let inputs_meta = self.repo.artifact(&a.project_id, inputs_id).map_err(|_| STALE)?;
+        let inputs_meta = self
+            .repo
+            .artifact(&a.project_id, inputs_id)
+            .map_err(|_| STALE)?;
         if inputs_meta.plaintext_bytes != inputs.len() as u64
             || inputs_meta.plaintext_sha256 != format!("{:x}", Sha256::digest(&*inputs))
-            || source_meta.plaintext_sha256 != format!("{:x}", Sha256::digest(&*source)) {
+            || source_meta.plaintext_sha256 != format!("{:x}", Sha256::digest(&*source))
+        {
             return Err(STALE);
         }
         let reference = super::analysis_protocol::ArtifactRef {
-            artifact_id: inputs_id.into(), sha256: inputs_meta.plaintext_sha256.clone(),
+            artifact_id: inputs_id.into(),
+            sha256: inputs_meta.plaintext_sha256.clone(),
             byte_length: inputs_meta.plaintext_bytes,
         };
-        let source_binding = super::analysis_body::SourceBinding::from_source(&source)
-            .map_err(|_| STALE)?;
+        let source_binding =
+            super::analysis_body::SourceBinding::from_source(&source).map_err(|_| STALE)?;
         super::analysis_body::AssessmentBinding::from_inputs(&inputs, &reference, &source_binding)
             .map_err(|_| STALE)?;
-        let document: Value = super::analysis_protocol::strict_body_json(&inputs).map_err(|_| STALE)?;
-        if document["version"] != 3 { return Err(STALE); }
+        let document: Value =
+            super::analysis_protocol::strict_body_json(&inputs).map_err(|_| STALE)?;
+        if document["version"] != 3 {
+            return Err(STALE);
+        }
         let context = serde_json::to_vec(&document["selected_context"]).map_err(|_| STALE)?;
         let binding = json!({
             "sourceSha256":source_meta.plaintext_sha256,
             "contextKey":format!("{:x}", Sha256::digest(&context)),
             "assessmentDigest":result.plaintext_sha256,
         });
-        if !p["binding"].is_null() && p["binding"] != binding { return Err(STALE); }
-        let bytes = self.helper(Operation::SourceRows, json!({
-            "binding":binding,"category":p["category"],"offset":p["offset"],
-            "limit":p["limit"],"query":p["query"]
-        }), &[&source, &inputs])?;
-        if self.finished(&id)? != a
-            || self.source(&a.project_id, &a.snapshot_id)? != source_meta
-            || self.repo.artifact(&a.project_id, result_id).map_err(|_| STALE)? != result
-            || self.repo.artifact(&a.project_id, inputs_id).map_err(|_| STALE)? != inputs_meta {
+        if !p["binding"].is_null() && p["binding"] != binding {
             return Err(STALE);
         }
-        let output_after = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| STALE)?;
+        let bytes = self.helper(
+            Operation::SourceRows,
+            json!({
+                "binding":binding,"category":p["category"],"offset":p["offset"],
+                "limit":p["limit"],"query":p["query"]
+            }),
+            &[&source, &inputs],
+        )?;
+        if self.finished(&id)? != a
+            || self.source(&a.project_id, &a.snapshot_id)? != source_meta
+            || self
+                .repo
+                .artifact(&a.project_id, result_id)
+                .map_err(|_| STALE)?
+                != result
+            || self
+                .repo
+                .artifact(&a.project_id, inputs_id)
+                .map_err(|_| STALE)?
+                != inputs_meta
+        {
+            return Err(STALE);
+        }
+        let output_after = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| STALE)?;
         if output_after.artifact_id != output.artifact_id
             || output_after.format != output.format
             || output_after.plaintext_bytes != output.plaintext_bytes
-            || output_after.plaintext_sha256 != output.plaintext_sha256 { return Err(STALE); }
-        if bytes.len() > 2 * 1024 * 1024 { return Err(PREVIEW); }
-        let view: Value = super::analysis_protocol::strict_body_json(&bytes).map_err(|_| PREVIEW)?;
-        if !valid_source_rows(&view, &binding, p) { return Err(PREVIEW); }
+            || output_after.plaintext_sha256 != output.plaintext_sha256
+        {
+            return Err(STALE);
+        }
+        if bytes.len() > 2 * 1024 * 1024 {
+            return Err(PREVIEW);
+        }
+        let view: Value =
+            super::analysis_protocol::strict_body_json(&bytes).map_err(|_| PREVIEW)?;
+        if !valid_source_rows(&view, &binding, p) {
+            return Err(PREVIEW);
+        }
         Ok(view)
     }
     fn review(&self, id: &JobIdentity) -> Business {
@@ -784,34 +892,55 @@ impl Core {
             }
         };
         let view: Value = serde_json::from_slice(&view).map_err(|_| PREVIEW)?;
-        let output_after = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| STALE)?;
-        if self.finished(id)? != a || self.source(&a.project_id, &a.snapshot_id)? != source
-            || self.repo.artifact(&a.project_id, result_id).map_err(|_| STALE)? != metadata
-            || output_after.slot_id != output.slot_id || output_after.artifact_id != output.artifact_id
-            || output_after.format != output.format || output_after.plaintext_bytes != output.plaintext_bytes
-            || output_after.plaintext_sha256 != output.plaintext_sha256 {
+        let output_after = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| STALE)?;
+        if self.finished(id)? != a
+            || self.source(&a.project_id, &a.snapshot_id)? != source
+            || self
+                .repo
+                .artifact(&a.project_id, result_id)
+                .map_err(|_| STALE)?
+                != metadata
+            || output_after.slot_id != output.slot_id
+            || output_after.artifact_id != output.artifact_id
+            || output_after.format != output.format
+            || output_after.plaintext_bytes != output.plaintext_bytes
+            || output_after.plaintext_sha256 != output.plaintext_sha256
+        {
             return Err(STALE);
         }
         let advice = if a.kind == Kind::Analyze {
             let binding = &view["questionsView"]["binding"];
             let issues = &view["issuesView"];
-            if !valid_binding(binding) || binding != &issues["binding"]
+            if !valid_binding(binding)
+                || binding != &issues["binding"]
                 || binding["sourceSha256"] != source.plaintext_sha256
-                || binding["assessmentDigest"] != metadata.plaintext_sha256 {
+                || binding["assessmentDigest"] != metadata.plaintext_sha256
+            {
                 None
             } else {
                 advice_from_view(id, issues)
             }
-        } else { None };
-        let evidence = if a.kind == Kind::Analyze && valid_binding(&view["issuesView"]["binding"])
+        } else {
+            None
+        };
+        let evidence = if a.kind == Kind::Analyze
+            && valid_binding(&view["issuesView"]["binding"])
             && view["issuesView"]["binding"] == view["questionsView"]["binding"]
             && view["issuesView"]["binding"]["sourceSha256"] == source.plaintext_sha256
-            && view["issuesView"]["binding"]["assessmentDigest"] == metadata.plaintext_sha256 {
+            && view["issuesView"]["binding"]["assessmentDigest"] == metadata.plaintext_sha256
+        {
             EvidenceContext::from_view(id, &view["issuesView"])
-        } else { None };
+        } else {
+            None
+        };
         *self.last_evidence_context.lock() = evidence;
         *self.last_advice_context.lock() = advice;
-        Ok(json!({"kind":match a.kind {Kind::Discover=>"discovery",Kind::Analyze=>"assessment"},"view":view}))
+        Ok(
+            json!({"kind":match a.kind {Kind::Discover=>"discovery",Kind::Analyze=>"assessment"},"view":view}),
+        )
     }
     fn source_excerpt(&self, payload: &Value) -> Business {
         use sha2::{Digest, Sha256};
@@ -822,51 +951,118 @@ impl Core {
         let offset = payload["offsetLine"].as_u64().ok_or(INVALID)?;
         let preserve_lock = |e| if e == LOCKED { LOCKED } else { RELOAD_REPORT };
         let a = self.finished(&id).map_err(preserve_lock)?;
-        if a.kind != Kind::Analyze { return Err(RELOAD_REPORT); }
-        let (start, end) = self.last_evidence_context.lock().as_ref()
-            .and_then(|cache| cache.select(&id, binding, key, index)).ok_or(RELOAD_REPORT)?;
-        if offset >= end - start + 1 { return Err(PREVIEW); }
-        let source = self.source(&a.project_id, &a.snapshot_id).map_err(preserve_lock)?;
+        if a.kind != Kind::Analyze {
+            return Err(RELOAD_REPORT);
+        }
+        let (start, end) = self
+            .last_evidence_context
+            .lock()
+            .as_ref()
+            .and_then(|cache| cache.select(&id, binding, key, index))
+            .ok_or(RELOAD_REPORT)?;
+        if offset > end - start {
+            return Err(PREVIEW);
+        }
+        let source = self
+            .source(&a.project_id, &a.snapshot_id)
+            .map_err(preserve_lock)?;
         let result_id = a.result_artifact_id.as_deref().ok_or(RELOAD_REPORT)?;
-        let result = self.repo.artifact(&a.project_id, result_id).map_err(|_| RELOAD_REPORT)?;
-        let output = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| RELOAD_REPORT)?;
-        let inputs_id = a.analysis_inputs_artifact_id.as_deref().ok_or(RELOAD_REPORT)?;
-        let inputs_meta = self.repo.artifact(&a.project_id, inputs_id).map_err(|_| RELOAD_REPORT)?;
+        let result = self
+            .repo
+            .artifact(&a.project_id, result_id)
+            .map_err(|_| RELOAD_REPORT)?;
+        let output = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| RELOAD_REPORT)?;
+        let inputs_id = a
+            .analysis_inputs_artifact_id
+            .as_deref()
+            .ok_or(RELOAD_REPORT)?;
+        let inputs_meta = self
+            .repo
+            .artifact(&a.project_id, inputs_id)
+            .map_err(|_| RELOAD_REPORT)?;
         let inputs = self.inputs(&a).map_err(preserve_lock)?;
-        let doc: Value = super::analysis_protocol::strict_body_json(&inputs).map_err(|_| RELOAD_REPORT)?;
+        let doc: Value =
+            super::analysis_protocol::strict_body_json(&inputs).map_err(|_| RELOAD_REPORT)?;
         let context = serde_json::to_vec(&doc["selected_context"]).map_err(|_| RELOAD_REPORT)?;
-        let project = self.project_unlocked(&a.project_id).map_err(preserve_lock)?;
-        if doc["version"] != 3 || source.id != a.source_artifact_id
-            || source.plaintext_sha256 != a.source_sha256 || source.plaintext_bytes != a.source_bytes
-            || a.output_artifact_id.as_str() != result_id || output.artifact_id != result_id
-            || output.slot_id != a.output_slot_id || a.output_format != "source_assessment"
-            || result.format != "source_assessment" || result.format_version != 1
-            || output.format != "source_assessment" || result.state != "finished"
-            || result.owner_kind != "snapshot" || result.owner_id != a.snapshot_id
-            || result.envelope_id != project.envelope_id || result.key_version != project.key_version
+        let project = self
+            .project_unlocked(&a.project_id)
+            .map_err(preserve_lock)?;
+        if doc["version"] != 3
+            || source.id != a.source_artifact_id
+            || source.plaintext_sha256 != a.source_sha256
+            || source.plaintext_bytes != a.source_bytes
+            || a.output_artifact_id.as_str() != result_id
+            || output.artifact_id != result_id
+            || output.slot_id != a.output_slot_id
+            || a.output_format != "source_assessment"
+            || result.format != "source_assessment"
+            || result.format_version != 1
+            || output.format != "source_assessment"
+            || result.state != "finished"
+            || result.owner_kind != "snapshot"
+            || result.owner_id != a.snapshot_id
+            || result.envelope_id != project.envelope_id
+            || result.key_version != project.key_version
             || result.plaintext_sha256 != output.plaintext_sha256
             || result.plaintext_bytes != output.plaintext_bytes
             || a.result_sha256.as_deref() != Some(&result.plaintext_sha256)
             || inputs_meta.plaintext_sha256 != format!("{:x}", Sha256::digest(&*inputs))
             || binding["sourceSha256"] != source.plaintext_sha256
             || binding["contextKey"] != format!("{:x}", Sha256::digest(&context))
-            || binding["assessmentDigest"] != result.plaintext_sha256 { return Err(RELOAD_REPORT); }
+            || binding["assessmentDigest"] != result.plaintext_sha256
+        {
+            return Err(RELOAD_REPORT);
+        }
         // Service decrypts and verifies source metadata, AEAD envelope, exact bytes and SHA.
-        let plaintext = self.service.read(&a.project_id, &source.id, &self.cancel).map_err(|_| RELOAD_REPORT)?;
+        let plaintext = self
+            .service
+            .read(&a.project_id, &source.id, &self.cancel)
+            .map_err(|_| RELOAD_REPORT)?;
         let text = std::str::from_utf8(&plaintext).map_err(|_| PREVIEW)?;
         let page = source_evidence::excerpt(text, start, end, offset, binding, key, index)?;
         if self.finished(&id).map_err(preserve_lock)? != a
-            || self.source(&a.project_id, &a.snapshot_id).map_err(preserve_lock)? != source
-            || self.repo.artifact(&a.project_id, result_id).map_err(|_| RELOAD_REPORT)? != result
-            || self.repo.artifact(&a.project_id, inputs_id).map_err(|_| RELOAD_REPORT)? != inputs_meta
-            || self.project_unlocked(&a.project_id).map_err(preserve_lock)? != project
-            || self.last_evidence_context.lock().as_ref()
-                .and_then(|cache| cache.select(&id, binding, key, index)) != Some((start, end))
-        { return Err(RELOAD_REPORT); }
-        let after = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| RELOAD_REPORT)?;
-        if after.slot_id != output.slot_id || after.artifact_id != output.artifact_id
-            || after.format != output.format || after.plaintext_bytes != output.plaintext_bytes
-            || after.plaintext_sha256 != output.plaintext_sha256 { return Err(RELOAD_REPORT); }
+            || self
+                .source(&a.project_id, &a.snapshot_id)
+                .map_err(preserve_lock)?
+                != source
+            || self
+                .repo
+                .artifact(&a.project_id, result_id)
+                .map_err(|_| RELOAD_REPORT)?
+                != result
+            || self
+                .repo
+                .artifact(&a.project_id, inputs_id)
+                .map_err(|_| RELOAD_REPORT)?
+                != inputs_meta
+            || self
+                .project_unlocked(&a.project_id)
+                .map_err(preserve_lock)?
+                != project
+            || self
+                .last_evidence_context
+                .lock()
+                .as_ref()
+                .and_then(|cache| cache.select(&id, binding, key, index))
+                != Some((start, end))
+        {
+            return Err(RELOAD_REPORT);
+        }
+        let after = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| RELOAD_REPORT)?;
+        if after.slot_id != output.slot_id
+            || after.artifact_id != output.artifact_id
+            || after.format != output.format
+            || after.plaintext_bytes != output.plaintext_bytes
+            || after.plaintext_sha256 != output.plaintext_sha256
+        {
+            return Err(RELOAD_REPORT);
+        }
         Ok(page)
     }
     fn recommend_issues(&self, payload: &Value) -> Business {
@@ -876,35 +1072,66 @@ impl Core {
         let key = payload["findingKey"].as_str().ok_or(INVALID)?;
         let preserve_lock = |e| if e == LOCKED { LOCKED } else { RELOAD_REPORT };
         let a = self.finished(&id).map_err(preserve_lock)?;
-        if a.kind != Kind::Analyze { return Err(RELOAD_REPORT); }
-        let source = self.source(&a.project_id, &a.snapshot_id).map_err(preserve_lock)?;
+        if a.kind != Kind::Analyze {
+            return Err(RELOAD_REPORT);
+        }
+        let source = self
+            .source(&a.project_id, &a.snapshot_id)
+            .map_err(preserve_lock)?;
         let result_id = a.result_artifact_id.as_deref().ok_or(RELOAD_REPORT)?;
-        let result = self.repo.artifact(&a.project_id, result_id).map_err(|_| RELOAD_REPORT)?;
-        let output = self.boot.output(&a.project_id, &a.job_id, a.attempt).map_err(|_| RELOAD_REPORT)?;
+        let result = self
+            .repo
+            .artifact(&a.project_id, result_id)
+            .map_err(|_| RELOAD_REPORT)?;
+        let output = self
+            .boot
+            .output(&a.project_id, &a.job_id, a.attempt)
+            .map_err(|_| RELOAD_REPORT)?;
         let inputs = self.inputs(&a).map_err(preserve_lock)?;
-        let inputs_id = a.analysis_inputs_artifact_id.as_deref().ok_or(RELOAD_REPORT)?;
-        let inputs_meta = self.repo.artifact(&a.project_id, inputs_id).map_err(|_| RELOAD_REPORT)?;
-        let doc: Value = super::analysis_protocol::strict_body_json(&inputs).map_err(|_| RELOAD_REPORT)?;
+        let inputs_id = a
+            .analysis_inputs_artifact_id
+            .as_deref()
+            .ok_or(RELOAD_REPORT)?;
+        let inputs_meta = self
+            .repo
+            .artifact(&a.project_id, inputs_id)
+            .map_err(|_| RELOAD_REPORT)?;
+        let doc: Value =
+            super::analysis_protocol::strict_body_json(&inputs).map_err(|_| RELOAD_REPORT)?;
         let context = serde_json::to_vec(&doc["selected_context"]).map_err(|_| RELOAD_REPORT)?;
-        let project = self.project_unlocked(&a.project_id).map_err(preserve_lock)?;
-        if doc["version"] != 3 || source.id != a.source_artifact_id
-            || source.plaintext_sha256 != a.source_sha256 || source.plaintext_bytes != a.source_bytes
-            || a.output_artifact_id.as_str() != result_id || result_id != output.artifact_id
+        let project = self
+            .project_unlocked(&a.project_id)
+            .map_err(preserve_lock)?;
+        if doc["version"] != 3
+            || source.id != a.source_artifact_id
+            || source.plaintext_sha256 != a.source_sha256
+            || source.plaintext_bytes != a.source_bytes
+            || a.output_artifact_id.as_str() != result_id
+            || result_id != output.artifact_id
             || output.slot_id != a.output_slot_id
-            || result.format != "source_assessment" || result.format_version != 1 || output.format != "source_assessment"
-            || result.envelope_id != project.envelope_id || result.key_version != project.key_version
-            || result.state != "finished" || result.owner_kind != "snapshot" || result.owner_id != a.snapshot_id
+            || result.format != "source_assessment"
+            || result.format_version != 1
+            || output.format != "source_assessment"
+            || result.envelope_id != project.envelope_id
+            || result.key_version != project.key_version
+            || result.state != "finished"
+            || result.owner_kind != "snapshot"
+            || result.owner_id != a.snapshot_id
             || result.plaintext_sha256 != output.plaintext_sha256
             || result.plaintext_bytes != output.plaintext_bytes
             || a.result_sha256.as_deref() != Some(&result.plaintext_sha256)
             || inputs_meta.plaintext_sha256 != format!("{:x}", Sha256::digest(&*inputs))
             || binding["sourceSha256"] != source.plaintext_sha256
             || binding["contextKey"] != format!("{:x}", Sha256::digest(context))
-            || binding["assessmentDigest"] != result.plaintext_sha256 {
+            || binding["assessmentDigest"] != result.plaintext_sha256
+        {
             return Err(RELOAD_REPORT);
         }
-        self.last_advice_context.lock().as_ref()
-            .and_then(|cache| cache.select(&id, binding, key)).ok_or(RELOAD_REPORT)
+        self.last_advice_context
+            .lock()
+            .as_ref()
+            .and_then(|cache| cache.select(&id, binding, key))
+            .ok_or(RELOAD_REPORT)
     }
 }
 impl Drop for Core {
@@ -982,43 +1209,132 @@ fn id_field<'a>(v: &'a Value, k: &str) -> Result<&'a str, &'static str> {
     Ok(s)
 }
 fn valid_source_rows(view: &Value, binding: &Value, request: &Value) -> bool {
-    let Some(root) = view.as_object() else { return false; };
-    if root.len() != 8 || view["binding"] != *binding
-        || view["category"] != request["category"] || view["offset"] != request["offset"]
-        || view["limit"] != request["limit"] { return false; }
+    let Some(root) = view.as_object() else {
+        return false;
+    };
+    if root.len() != 8
+        || view["binding"] != *binding
+        || view["category"] != request["category"]
+        || view["offset"] != request["offset"]
+        || view["limit"] != request["limit"]
+    {
+        return false;
+    }
     let (keys, kinds): (&[&str], &[&str]) = match request["category"].as_str() {
-        Some("policies") => (&["policyId","name","enabled","action","from","to","source","destination","service","schedule","identity","inspection","logging"], &["ipv4-policy","ipv6-policy","uninterpreted"]),
-        Some("nat") => (&["name","enabled","mode","from","to","originalSource","originalDestination","originalService","translatedSource","translatedDestination","translatedService"], &["policy-snat","central-snat","vip","uninterpreted"]),
-        Some("objects") => (&["name","value","members"], &["address","address-group","ipv6-address","ipv6-address-group","service","service-group","uninterpreted"]),
-        Some("interfaces") => (&["name","address","vdom","members"], &["interface","zone","uninterpreted"]),
-        Some("routes") => (&["destination","gateway","interface","distance","priority","vrf"], &["static-route","static6-route","uninterpreted"]),
+        Some("policies") => (
+            &[
+                "policyId",
+                "name",
+                "enabled",
+                "action",
+                "from",
+                "to",
+                "source",
+                "destination",
+                "service",
+                "schedule",
+                "identity",
+                "inspection",
+                "logging",
+            ],
+            &["ipv4-policy", "ipv6-policy", "uninterpreted"],
+        ),
+        Some("nat") => (
+            &[
+                "name",
+                "enabled",
+                "mode",
+                "from",
+                "to",
+                "originalSource",
+                "originalDestination",
+                "originalService",
+                "translatedSource",
+                "translatedDestination",
+                "translatedService",
+            ],
+            &["policy-snat", "central-snat", "vip", "uninterpreted"],
+        ),
+        Some("objects") => (
+            &["name", "value", "members"],
+            &[
+                "address",
+                "address-group",
+                "ipv6-address",
+                "ipv6-address-group",
+                "service",
+                "service-group",
+                "uninterpreted",
+            ],
+        ),
+        Some("interfaces") => (
+            &["name", "address", "vdom", "members"],
+            &["interface", "zone", "uninterpreted"],
+        ),
+        Some("routes") => (
+            &[
+                "destination",
+                "gateway",
+                "interface",
+                "distance",
+                "priority",
+                "vrf",
+            ],
+            &["static-route", "static6-route", "uninterpreted"],
+        ),
         _ => return false,
     };
-    let (Some(total), Some(matched), Some(rows), Some(scope)) =
-        (view["total"].as_u64(), view["matched"].as_u64(),
-         view["rows"].as_array(), view["scope"].as_str()) else { return false; };
-    if matched > total || rows.len() > request["limit"].as_u64().unwrap_or(0) as usize
+    let (Some(total), Some(matched), Some(rows), Some(scope)) = (
+        view["total"].as_u64(),
+        view["matched"].as_u64(),
+        view["rows"].as_array(),
+        view["scope"].as_str(),
+    ) else {
+        return false;
+    };
+    if matched > total
+        || rows.len() > request["limit"].as_u64().unwrap_or(0) as usize
         || !matches!(scope, "selected" | "not_selected")
         || scope == "not_selected" && (total != 0 || matched != 0 || !rows.is_empty())
-        || rows.len() as u64 > matched.saturating_sub(request["offset"].as_u64().unwrap_or(0)) {
+        || rows.len() as u64 > matched.saturating_sub(request["offset"].as_u64().unwrap_or(0))
+    {
         return false;
     }
     rows.iter().all(|row| {
-        let (Some(r), Some(cells), Some(limited), Some(kind), Some(id)) =
-            (row.as_object(), row["cells"].as_object(), row["limitedFields"].as_array(),
-             row["type"].as_str(), row["id"].as_str()) else { return false; };
-        r.len() == 5 && kinds.contains(&kind) && id.len() == 66 && id.starts_with("r_")
+        let (Some(r), Some(cells), Some(limited), Some(kind), Some(id)) = (
+            row.as_object(),
+            row["cells"].as_object(),
+            row["limitedFields"].as_array(),
+            row["type"].as_str(),
+            row["id"].as_str(),
+        ) else {
+            return false;
+        };
+        r.len() == 5
+            && kinds.contains(&kind)
+            && id.len() == 66
+            && id.starts_with("r_")
             && valid_digest(&json!(&id[2..]))
             && row["order"].as_u64().is_some_and(|v| v > 0)
-            && cells.len() == keys.len() && keys.iter().all(|key| cells.get(*key)
-                .and_then(Value::as_str).is_some_and(|value| value.chars().count() <= 512))
-            && limited.len() <= keys.len() && limited.iter().enumerate().all(|(i, key)|
-                key.as_str().is_some_and(|value| keys.contains(&value) && !limited[..i].contains(key)))
+            && cells.len() == keys.len()
+            && keys.iter().all(|key| {
+                cells
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value.chars().count() <= 512)
+            })
+            && limited.len() <= keys.len()
+            && limited.iter().enumerate().all(|(i, key)| {
+                key.as_str()
+                    .is_some_and(|value| keys.contains(&value) && !limited[..i].contains(key))
+            })
     })
 }
 fn valid_digest(value: &Value) -> bool {
     value.as_str().is_some_and(|s| {
-        s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
 fn identity(v: &Value) -> Result<JobIdentity, &'static str> {
@@ -1253,9 +1569,23 @@ fn validate_payload(operation: &str, payload: &Value) -> Result<(), &'static str
             &["context", "bindUnwrapped", "selected"],
         ),
         "status" | "cancel" | "review" => (&["identity"], &[]),
-        "source_rows" => (&["identity", "binding", "category", "offset", "limit", "query"], &[]),
+        "source_rows" => (
+            &[
+                "identity", "binding", "category", "offset", "limit", "query",
+            ],
+            &[],
+        ),
         "recommend_issues" => (&["identity", "binding", "findingKey"], &[]),
-        "source_excerpt" => (&["identity", "binding", "findingKey", "exampleIndex", "offsetLine"], &[]),
+        "source_excerpt" => (
+            &[
+                "identity",
+                "binding",
+                "findingKey",
+                "exampleIndex",
+                "offsetLine",
+            ],
+            &[],
+        ),
         "reassess" => (
             &["identity", "baselineBinding"],
             &["selected", "answerProposals"],
@@ -1292,7 +1622,8 @@ fn validate_payload(operation: &str, payload: &Value) -> Result<(), &'static str
                 check_features(selected)?;
             }
         }
-        "status" | "cancel" | "review" | "reassess" | "source_rows" | "recommend_issues" | "source_excerpt" => {
+        "status" | "cancel" | "review" | "reassess" | "source_rows" | "recommend_issues"
+        | "source_excerpt" => {
             let i = &payload["identity"];
             let o = i.as_object().ok_or(INVALID)?;
             if o.len() != 4 {
@@ -1308,35 +1639,63 @@ fn validate_payload(operation: &str, payload: &Value) -> Result<(), &'static str
                     return Err(INVALID);
                 }
             }
-            if operation == "recommend_issues" {
-                if !valid_binding(&payload["binding"])
-                    || payload["findingKey"].as_str().is_none_or(|s| s.is_empty() || s.len() > 128
-                        || !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b':')) {
-                    return Err(INVALID);
-                }
+            if operation == "recommend_issues"
+                && (!valid_binding(&payload["binding"])
+                    || payload["findingKey"].as_str().is_none_or(|s| {
+                        s.is_empty()
+                            || s.len() > 128
+                            || !s.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'_'
+                                    || b == b':'
+                            })
+                    }))
+            {
+                return Err(INVALID);
             }
-            if operation == "source_excerpt" {
-                if !valid_binding(&payload["binding"])
-                    || payload["findingKey"].as_str().is_none_or(|s| s.is_empty() || s.len() > 128
-                        || !s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b':'))
+            if operation == "source_excerpt"
+                && (!valid_binding(&payload["binding"])
+                    || payload["findingKey"].as_str().is_none_or(|s| {
+                        s.is_empty()
+                            || s.len() > 128
+                            || !s.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'_'
+                                    || b == b':'
+                            })
+                    })
                     || payload["exampleIndex"].as_u64().is_none_or(|n| n > 2)
-                    || payload["offsetLine"].as_u64().is_none_or(|n| n > 16 * 1024 * 1024) {
-                    return Err(INVALID);
-                }
+                    || payload["offsetLine"]
+                        .as_u64()
+                        .is_none_or(|n| n > 16 * 1024 * 1024))
+            {
+                return Err(INVALID);
             }
             if operation == "source_rows" {
                 let b = &payload["binding"];
                 if !b.is_null() {
                     let o = b.as_object().ok_or(INVALID)?;
-                    if o.len() != 3 || ["sourceSha256", "contextKey", "assessmentDigest"]
-                        .iter().any(|key| !valid_digest(&b[key])) {
+                    if o.len() != 3
+                        || ["sourceSha256", "contextKey", "assessmentDigest"]
+                            .iter()
+                            .any(|key| !valid_digest(&b[key]))
+                    {
                         return Err(INVALID);
                     }
                 }
-                if !matches!(payload["category"].as_str(), Some("policies" | "nat" | "objects" | "interfaces" | "routes"))
-                    || payload["offset"].as_u64().is_none_or(|n| n > 1_000_000)
-                    || payload["limit"].as_u64().is_none_or(|n| !(1..=25).contains(&n))
-                    || payload["query"].as_str().is_none_or(|s| s.chars().count() > 160) {
+                if !matches!(
+                    payload["category"].as_str(),
+                    Some("policies" | "nat" | "objects" | "interfaces" | "routes")
+                ) || payload["offset"].as_u64().is_none_or(|n| n > 1_000_000)
+                    || payload["limit"]
+                        .as_u64()
+                        .is_none_or(|n| !(1..=25).contains(&n))
+                    || payload["query"]
+                        .as_str()
+                        .is_none_or(|s| s.chars().count() > 160)
+                {
                     return Err(INVALID);
                 }
             }

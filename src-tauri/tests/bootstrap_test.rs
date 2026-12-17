@@ -1,6 +1,10 @@
 //! Snapshot-bound bootstrap metadata, not a process/worker authority fixture.
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This bootstrap harness borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {

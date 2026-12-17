@@ -39,7 +39,9 @@ impl DictationService {
         let device = host
             .default_input_device()
             .ok_or_else(|| "No microphone is available.".to_string())?;
-        let config = device.default_input_config().map_err(|error| error.to_string())?;
+        let config = device
+            .default_input_config()
+            .map_err(|error| error.to_string())?;
         let sample_rate = config.sample_rate();
         let channels = config.channels();
         let stream_config = config.config();
@@ -154,7 +156,9 @@ fn transcribe(audio: &[f32], bundled_model: Option<PathBuf>) -> Result<String, S
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
-    state.full(params, audio).map_err(|error| error.to_string())?;
+    state
+        .full(params, audio)
+        .map_err(|error| error.to_string())?;
 
     let mut text = String::new();
     for index in 0..state.full_n_segments() {

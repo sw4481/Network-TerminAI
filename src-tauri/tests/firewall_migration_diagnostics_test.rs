@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This diagnostic harness borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {
@@ -28,6 +32,14 @@ pub mod artifact_store;
 pub mod bootstrap;
 #[path = "../src/firewall_migration/bootstrap_flow.rs"]
 pub mod bootstrap_flow;
+#[cfg_attr(
+    unix,
+    expect(unused_imports, reason = "Diagnostic harness omits review transport")
+)]
+#[expect(
+    dead_code,
+    reason = "Diagnostic harness borrows controller without review transport"
+)]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
 #[path = "../src/firewall_migration/runtime.rs"]
@@ -110,11 +122,7 @@ impl Fixture {
     fn runtime_with(&self, code: &str, db: Arc<Mutex<Connection>>) -> Arc<runtime::Runtime> {
         use std::os::unix::fs::PermissionsExt;
         let executable = self.root.path().join("trusted-peer");
-        let python = std::path::Path::new(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python")

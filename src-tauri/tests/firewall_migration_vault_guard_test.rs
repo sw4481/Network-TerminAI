@@ -1,4 +1,8 @@
 //! Actual vault implementation; synthetic schemas/data and in-memory keyring only.
+#[expect(
+    dead_code,
+    reason = "Isolated guard borrows vault implementation without all production consumers"
+)]
 #[path = "../src/vault/mod.rs"]
 pub mod vault;
 

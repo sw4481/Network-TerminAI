@@ -369,7 +369,10 @@ pub async fn kanban_transition(
 ) -> Result<(), String> {
     let id = input.id.clone();
     actions::perform(state.db.clone(), input, || {
-        let _ = app.emit("kanban://task_activity", json!({"taskId":id,"kind":"changed"}));
+        let _ = app.emit(
+            "kanban://task_activity",
+            json!({"taskId":id,"kind":"changed"}),
+        );
     })
     .await
     .map_err(|error| error.to_string())
@@ -443,8 +446,16 @@ fn claim_next(app: &tauri::AppHandle) -> Option<RunStart> {
 
 fn claim_next_task(conn: &Connection) -> Option<RunStart> {
     // A cleanup failure must not release capacity while an execution may still be alive.
-    let active: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM kanban_runs WHERE status='running')", [], |row| row.get(0)).ok()?;
-    if active { return None; }
+    let active: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM kanban_runs WHERE status='running')",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if active {
+        return None;
+    }
     let task_id: Option<String> = conn.query_row("SELECT id FROM kanban_tasks WHERE status='ready' AND next_attempt_at<=strftime('%s','now') ORDER BY created_at,id LIMIT 1", [], |r| r.get(0)).optional().ok().flatten();
     let task_id = task_id?;
     let tx = conn.unchecked_transaction().ok()?;
@@ -497,7 +508,9 @@ fn event_activity(
 ) {
     let state = app.state::<AppState>();
     let conn = state.db.lock();
-    if !run_owns_task(&conn, task_id, run_id).unwrap_or(false) { return; }
+    if !run_owns_task(&conn, task_id, run_id).unwrap_or(false) {
+        return;
+    }
     if let Ok(activity) =
         KanbanRepo::activity(&conn, task_id, Some(run_id), kind, message, metadata)
     {
@@ -581,9 +594,23 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
         }
         Err(error) => Err(error),
     };
-    if let Some(error) = result.as_ref().err().filter(|error| error.starts_with("Run sidecar cleanup unconfirmed:")) {
-        let _ = KanbanRepo::activity(&db.lock(), &task.id, Some(&run.run_id), "stop_failed", error, json!({}));
-        let _ = app.emit("kanban://task_activity", json!({"taskId":task.id,"kind":"stop_failed"}));
+    if let Some(error) = result
+        .as_ref()
+        .err()
+        .filter(|error| error.starts_with("Run sidecar cleanup unconfirmed:"))
+    {
+        let _ = KanbanRepo::activity(
+            &db.lock(),
+            &task.id,
+            Some(&run.run_id),
+            "stop_failed",
+            error,
+            json!({}),
+        );
+        let _ = app.emit(
+            "kanban://task_activity",
+            json!({"taskId":task.id,"kind":"stop_failed"}),
+        );
         // Retain the exact process owner and worker slot until cleanup recovers.
         // A short reap timeout is not permission to strand the queue or release capacity.
         reconcile_cleanup(&bridge).await;
@@ -591,9 +618,19 @@ async fn execute_run(app: &tauri::AppHandle, run: RunStart) {
     let conn = db.lock();
     if actions::stop_requested(&conn, &run.run_id).unwrap_or(false) {
         if let Err(error) = persist_cancelled_run(&conn, &run) {
-            let _ = KanbanRepo::activity(&conn, &task.id, Some(&run.run_id), "stop_failed", &format!("Unable to finalize stopped run: {error}"), json!({}));
+            let _ = KanbanRepo::activity(
+                &conn,
+                &task.id,
+                Some(&run.run_id),
+                "stop_failed",
+                &format!("Unable to finalize stopped run: {error}"),
+                json!({}),
+            );
         }
-        let _ = app.emit("kanban://task_activity", json!({"taskId":task.id,"kind":"stopped"}));
+        let _ = app.emit(
+            "kanban://task_activity",
+            json!({"taskId":task.id,"kind":"stopped"}),
+        );
         return;
     }
     match persist_run_outcome(&conn, &run, result) {
@@ -615,11 +652,20 @@ async fn reconcile_cleanup(bridge: &AgentBridge) {
 
 fn persist_cancelled_run(conn: &Connection, run: &RunStart) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    if !run_owns_task(&tx, &run.task.id, &run.run_id)? { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    if !run_owns_task(&tx, &run.task.id, &run.run_id)? {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     let message = format!("Task stopped. {UNCERTAIN_EFFECTS}");
     tx.execute("UPDATE kanban_runs SET status='cancelled',finished_at=strftime('%s','now'),error=?2 WHERE id=?1", params![run.run_id,message])?;
     tx.execute("UPDATE kanban_tasks SET status='cancelled',result=COALESCE(NULLIF(result,''),?2),updated_at=strftime('%s','now') WHERE id=?1", params![run.task.id,message])?;
-    KanbanRepo::activity(&tx, &run.task.id, Some(&run.run_id), "cancelled", &message, json!({}))?;
+    KanbanRepo::activity(
+        &tx,
+        &run.task.id,
+        Some(&run.run_id),
+        "cancelled",
+        &message,
+        json!({}),
+    )?;
     tx.commit()
 }
 
@@ -643,7 +689,9 @@ fn persist_run_outcome(
 ) -> rusqlite::Result<&'static str> {
     let tx = conn.unchecked_transaction()?;
     let task = &run.task;
-    if !run_owns_task(&tx, &task.id, &run.run_id)? { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    if !run_owns_task(&tx, &task.id, &run.run_id)? {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     let saved: Option<String> = tx.query_row(
         "SELECT result FROM kanban_tasks WHERE id=?1",
         [&task.id],
@@ -862,7 +910,8 @@ async fn run_agent(
         attachments.push(json!({"id":tool_id,"catalog":catalog,"vault_entry":entry,"vault_secrets":secrets,"default_blast_radius_allowed":"destructive","owner_agent_id":owner_id,"owner_tool_id":tool_id,"configured_blast_radius":radius}));
     }
 
-    let prompt = actions::continuation_prompt(&db.lock(), task).map_err(|error| error.to_string())?;
+    let prompt =
+        actions::continuation_prompt(&db.lock(), task).map_err(|error| error.to_string())?;
     let mut system_prompt = target_agent.system_prompt.clone();
     if general {
         system_prompt = format!("You are the General worker for CCIE Terminal. Use the tools available in this merged catalog. Select actions appropriate to the task and return a concise result.\n\n{}", system_prompt);

@@ -1,5 +1,4 @@
-#[path = "migration_path_trust.rs"]
-mod trust;
+use crate::migration_path_trust as trust;
 
 #[test]
 fn framework_scope_is_exactly_a_resolved_python_interpreter() {

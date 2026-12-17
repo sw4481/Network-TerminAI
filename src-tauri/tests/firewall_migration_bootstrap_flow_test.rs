@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This flow borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {
@@ -29,6 +33,17 @@ pub mod artifact_store;
 pub mod bootstrap;
 #[path = "../src/firewall_migration/bootstrap_flow.rs"]
 pub mod bootstrap_flow;
+#[cfg_attr(
+    unix,
+    expect(
+        unused_imports,
+        reason = "Flow harness omits the review transport consumer"
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "Flow harness borrows controller without review transport consumers"
+)]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
 pub mod firewall_migration {
@@ -56,11 +71,7 @@ mod tests {
     use zeroize::Zeroizing;
     const SOURCE: &[u8] = b"config vdom\nedit blue\nconfig firewall address\n edit FLOW_CONFIG_SENTINEL\n  set subnet 192.0.2.1 255.255.255.255\n next\nend\nnext\nend\n";
     fn runtime() -> PathBuf {
-        PathBuf::from(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python")

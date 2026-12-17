@@ -802,7 +802,10 @@ device.example.test                 : ok=5    changed=0    unreachable=0    fail
             .collect();
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].resource_name, "Save configuration");
-        assert_eq!(skipped[0].resource_id.as_deref(), Some("device.example.test"));
+        assert_eq!(
+            skipped[0].resource_id.as_deref(),
+            Some("device.example.test")
+        );
 
         // Task names are captured from the TASK [...] headers
         assert!(result

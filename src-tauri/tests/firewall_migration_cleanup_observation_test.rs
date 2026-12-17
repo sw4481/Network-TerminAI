@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This metadata harness borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {

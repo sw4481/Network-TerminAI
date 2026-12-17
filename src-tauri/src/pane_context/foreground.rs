@@ -82,10 +82,8 @@ mod tests {
             Some("codex"),
         );
         assert_eq!(
-            foreground_agent_for(
-                "$HOME/.hermes/node/bin/node $HOME/.npm-global/bin/codex"
-            )
-            .as_deref(),
+            foreground_agent_for("$HOME/.hermes/node/bin/node $HOME/.npm-global/bin/codex")
+                .as_deref(),
             Some("codex"),
         );
     }

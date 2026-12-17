@@ -57,14 +57,25 @@ impl Operation {
             Self::EncodeCandidate => keys(args, &[]),
             Self::SourceRows => {
                 keys(args, &["binding", "category", "offset", "limit", "query"])
-                    && keys(&args["binding"], &["sourceSha256", "contextKey", "assessmentDigest"])
+                    && keys(
+                        &args["binding"],
+                        &["sourceSha256", "contextKey", "assessmentDigest"],
+                    )
                     && ["sourceSha256", "contextKey", "assessmentDigest"]
-                        .iter().all(|k| digest(&args["binding"][k]).is_some())
-                    && matches!(args["category"].as_str(), Some("policies" | "nat" | "objects" | "interfaces" | "routes"))
+                        .iter()
+                        .all(|k| digest(&args["binding"][k]).is_some())
+                    && matches!(
+                        args["category"].as_str(),
+                        Some("policies" | "nat" | "objects" | "interfaces" | "routes")
+                    )
                     && args["offset"].as_u64().is_some_and(|n| n <= 1_000_000)
-                    && args["limit"].as_u64().is_some_and(|n| (1..=25).contains(&n))
-                    && args["query"].as_str().is_some_and(|s| s.chars().count() <= 160)
-            },
+                    && args["limit"]
+                        .as_u64()
+                        .is_some_and(|n| (1..=25).contains(&n))
+                    && args["query"]
+                        .as_str()
+                        .is_some_and(|s| s.chars().count() <= 160)
+            }
         }
     }
 }

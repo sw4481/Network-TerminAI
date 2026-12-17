@@ -2,6 +2,10 @@
 #![cfg(unix)]
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "This isolated flow borrows VaultLock without session consumers"
+)]
 #[path = "../src/vault/lock.rs"]
 pub mod existing_lock;
 pub mod vault {
@@ -29,6 +33,14 @@ pub mod artifact_store;
 pub mod bootstrap;
 #[path = "../src/firewall_migration/bootstrap_flow.rs"]
 pub mod bootstrap_flow;
+#[cfg_attr(
+    unix,
+    expect(unused_imports, reason = "This flow does not borrow review transport")
+)]
+#[expect(
+    dead_code,
+    reason = "This flow borrows controller without review transport consumers"
+)]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
 pub mod firewall_migration {
@@ -129,11 +141,7 @@ const COMPONENTS: [&str; 9] = [
     "inspection",
 ];
 fn runtime() -> PathBuf {
-    PathBuf::from(file!())
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("sidecar/.venv/bin/python")

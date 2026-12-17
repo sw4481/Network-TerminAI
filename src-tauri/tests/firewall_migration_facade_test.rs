@@ -36,6 +36,8 @@ pub mod runtime;
 pub mod runtime_lease;
 #[path = "../src/firewall_migration/service.rs"]
 pub mod service;
+#[path = "../src/firewall_migration/source_evidence.rs"]
+mod source_evidence;
 #[path = "../src/firewall_migration/store.rs"]
 pub mod store;
 pub mod firewall_migration {
@@ -102,11 +104,7 @@ impl Fixture {
             zeroize::Zeroizing::new([7; 32]),
             "synthetic".into(),
         );
-        let python = std::path::PathBuf::from(file!())
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
+        let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .join("sidecar/.venv/bin/python");
@@ -516,11 +514,7 @@ fn persisted_restart_is_observational_and_never_adopts_or_autoruns() {
     } = f;
     core.shutdown();
     drop(core);
-    let python = std::path::PathBuf::from(file!())
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+    let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("sidecar/.venv/bin/python");
@@ -661,11 +655,7 @@ fn unowned_persisted_attempt_requires_reconciliation_without_changing_any_eviden
         .collect::<Vec<_>>()
     };
     let before = snapshot();
-    let python = std::path::PathBuf::from(file!())
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+    let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("sidecar/.venv/bin/python");

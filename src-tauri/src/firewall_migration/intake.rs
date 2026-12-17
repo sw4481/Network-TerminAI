@@ -1,15 +1,13 @@
 //! Native-only selected-source intake. No chooser, IPC, source authentication or job start.
+#[cfg(unix)]
+use crate::firewall_migration::{service::Publication, store::Owner};
 use crate::{
-    firewall_migration::{
-        files,
-        runtime_lease::Lease,
-        service::{Publication, Service},
-        store::{Owner, Store},
-    },
+    firewall_migration::{files, runtime_lease::Lease, service::Service, store::Store},
     vault::VaultLock,
 };
 use parking_lot::Mutex;
 use rusqlite::Connection;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
@@ -19,6 +17,7 @@ use std::{
         Arc,
     },
 };
+#[cfg(unix)]
 use zeroize::Zeroizing;
 
 const MAX_SOURCE_BYTES: u64 = 268_435_412;
@@ -39,6 +38,13 @@ impl SelectedSource {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    #[cfg_attr(
+        unix,
+        allow(
+            dead_code,
+            reason = "Non-Unix source intake reports unsupported platform"
+        )
+    )]
     Unsupported,
     Cancelled,
     File,
@@ -93,6 +99,10 @@ impl ImportedSource {
     pub fn snapshot_id(&self) -> &str {
         &self.snapshot_id
     }
+    #[allow(
+        dead_code,
+        reason = "Retained imported-source metadata accessor for explicit callers"
+    )]
     pub fn artifact_id(&self) -> &str {
         &self.artifact_id
     }

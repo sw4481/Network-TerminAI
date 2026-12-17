@@ -3,6 +3,10 @@
 pub mod course_artifacts;
 // Existing vault API lint; not an intake exemption or production modification.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    dead_code,
+    reason = "Isolated intake borrows vault implementation without all production consumers"
+)]
 #[path = "../src/vault/mod.rs"]
 pub mod vault;
 pub mod courses {

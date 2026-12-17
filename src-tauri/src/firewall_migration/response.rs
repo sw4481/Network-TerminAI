@@ -147,6 +147,10 @@ fn encrypt(
 }
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "Nonce injection is used by the standalone response harness"
+)]
 pub(crate) fn seal_with_nonce(
     key: ResponseKey,
     binding: ResponseBinding,
@@ -157,10 +161,18 @@ pub(crate) fn seal_with_nonce(
 }
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "Preflight probe is used by the standalone response harness"
+)]
 pub(crate) fn test_preflight(len: usize) -> Result<(), ResponseError> {
     preflight(len)
 }
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "AAD probe is used by the standalone response harness"
+)]
 pub(crate) fn test_aad(binding: &ResponseBinding) -> &[u8] {
     &binding.aad
 }

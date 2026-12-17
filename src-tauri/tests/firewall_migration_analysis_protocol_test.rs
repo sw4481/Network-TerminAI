@@ -4,6 +4,10 @@ pub mod existing_aead;
 pub mod vault {
     pub use crate::existing_aead as aead;
 }
+#[expect(
+    dead_code,
+    reason = "This wire harness borrows the codec without body JSON helpers"
+)]
 #[path = "../src/firewall_migration/analysis_protocol.rs"]
 pub mod analysis_protocol;
 #[path = "../src/firewall_migration/artifact.rs"]

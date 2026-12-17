@@ -1,14 +1,24 @@
 //! Windows runtime tests, also checked offline without linking on non-Windows hosts.
 #[path = "../src/vault/aead.rs"]
 pub mod existing_aead;
+#[expect(
+    dead_code,
+    reason = "Offline Windows harness borrows VaultLock without session consumers"
+)]
+#[path = "../src/vault/lock.rs"]
+pub mod existing_lock;
 pub mod vault {
-    pub use crate::existing_aead as aead;
+    pub use crate::{existing_aead as aead, existing_lock::VaultLock};
 }
 #[path = "../src/courses/artifacts.rs"]
 pub mod course_artifacts;
 pub mod courses {
     pub use crate::course_artifacts as artifacts;
 }
+#[expect(
+    dead_code,
+    reason = "Offline Windows fixture borrows migration modules without production callers"
+)]
 #[path = "../src/firewall_migration/mod.rs"]
 pub mod firewall_migration;
 
