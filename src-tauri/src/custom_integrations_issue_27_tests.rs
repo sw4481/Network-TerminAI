@@ -1585,7 +1585,10 @@ async fn slow_private_model_never_starves_control_cancels_permanently_and_late_m
         )
         .await
     });
+    #[cfg(unix)]
     let pid = observed_model(directory.path(), "__slow_builder__").await;
+    #[cfg(not(unix))]
+    observed_model(directory.path(), "__slow_builder__").await;
     #[cfg(unix)]
     assert_eq!(
         unsafe { libc::kill(pid, 0) },
@@ -1743,7 +1746,10 @@ async fn dropping_a_builder_request_seals_its_private_owner_and_reopens_interrup
         )
         .await
     });
+    #[cfg(unix)]
     let pid = observed_model(directory.path(), "__slow_builder__").await;
+    #[cfg(not(unix))]
+    observed_model(directory.path(), "__slow_builder__").await;
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
     let status = settled_result(&state, builder::status(&state, &job, false).unwrap()).await;

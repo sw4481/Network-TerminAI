@@ -10,19 +10,35 @@ use std::{
     io::{self, Read, Write},
 };
 use zeroize::Zeroizing;
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 limit for Unix-only transport")
+)]
 const CONTROL: usize = 65536;
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 counter for Unix-only transport")
+)]
 const MAX_COUNTER: u32 = i32::MAX as u32;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Io,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Truncated,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Magic,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Kind,
     Limit,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Length,
     Control,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Identity,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Sequence,
+    #[cfg_attr(windows, allow(dead_code, reason = "FWA1 Unix-only transport error"))]
     Trailing,
 }
 impl fmt::Display for Error {
@@ -49,17 +65,29 @@ impl fmt::Debug for Error {
 impl std::error::Error for Error {}
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 roles for Unix-only transport")
+)]
 pub enum BodyRole {
     Source,
     AnalysisInputs,
     Output,
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 body bound for Unix-only transport")
+)]
 pub struct BodyLimit {
     length: usize,
 }
 impl BodyLimit {
     /// Phase chosen by native code, never by an untrusted record marker/role.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "FWA1 bound for Unix-only transport")
+    )]
     pub fn new(role: BodyRole, n: u64) -> Result<Self> {
         let cap = match role {
             BodyRole::Source => 268435412,
@@ -138,6 +166,10 @@ pub enum ErrorCode {
     OutputLimit,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 messages for Unix-only transport")
+)]
 pub enum Message {
     Hello(Hello),
     Ready,
@@ -146,6 +178,10 @@ pub enum Message {
     Error(ErrorCode),
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 phases for Unix-only transport")
+)]
 pub enum Expected<'a> {
     #[allow(
         dead_code,
@@ -156,6 +192,7 @@ pub enum Expected<'a> {
     OutputOrError(&'a OutputSlot),
     Completed(&'a str),
 }
+#[cfg_attr(windows, allow(dead_code, reason = "FWA1 I/O for Unix-only transport"))]
 fn io_error(e: io::Error) -> Error {
     if e.kind() == io::ErrorKind::UnexpectedEof {
         Error::Truncated
@@ -163,6 +200,10 @@ fn io_error(e: io::Error) -> Error {
         Error::Io
     }
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 framing for Unix-only transport")
+)]
 fn read_record<R: Read>(r: &mut R, tag: u8, body: Option<BodyLimit>) -> Result<Zeroizing<Vec<u8>>> {
     let mut header = [0; 13];
     r.read_exact(&mut header).map_err(io_error)?;
@@ -195,6 +236,10 @@ fn read_record<R: Read>(r: &mut R, tag: u8, body: Option<BodyLimit>) -> Result<Z
     }
     Ok(bytes)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 framing for Unix-only transport")
+)]
 fn write_record<W: Write>(w: &mut W, tag: u8, bytes: &[u8]) -> Result<()> {
     let mut header = [0; 13];
     header[..4].copy_from_slice(b"FWA1");
@@ -211,24 +256,41 @@ fn write_record<W: Write>(w: &mut W, tag: u8, bytes: &[u8]) -> Result<()> {
     w.flush().map_err(io_error)
 }
 /// Transport-only JSON frame. `{}` golden is not a valid control envelope.
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 JSON for Unix-only transport")
+)]
 pub fn read_json_frame<R: Read>(r: &mut R) -> Result<Zeroizing<Vec<u8>>> {
     read_record(r, b'J', None)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 JSON for Unix-only transport")
+)]
 pub fn write_json_frame<W: Write>(w: &mut W, b: &[u8]) -> Result<()> {
     if b.len() > CONTROL {
         return Err(Error::Limit);
     }
     write_record(w, b'J', b)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 bodies for Unix-only transport")
+)]
 pub fn read_body<R: Read>(r: &mut R, spec: BodyLimit) -> Result<Zeroizing<Vec<u8>>> {
     read_record(r, b'B', Some(spec))
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 bodies for Unix-only transport")
+)]
 pub fn write_body<W: Write>(w: &mut W, spec: BodyLimit, b: &[u8]) -> Result<()> {
     if b.len() != spec.length {
         return Err(Error::Length);
     }
     write_record(w, b'B', b)
 }
+#[cfg_attr(windows, allow(dead_code, reason = "FWA1 EOF for Unix-only transport"))]
 pub fn ensure_eof<R: Read>(r: &mut R) -> Result<()> {
     let mut byte = [0];
     loop {
@@ -240,9 +302,14 @@ pub fn ensure_eof<R: Read>(r: &mut R) -> Result<()> {
         }
     }
 }
+#[cfg_attr(windows, allow(dead_code, reason = "FWA1 IDs for Unix-only transport"))]
 fn id(s: &str) -> Result<()> {
     artifact::validate_id(s).map_err(|_| Error::Control)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 hashes for Unix-only transport")
+)]
 fn hash(s: &str) -> Result<()> {
     if s.len() == 64
         && s.bytes()
@@ -253,6 +320,10 @@ fn hash(s: &str) -> Result<()> {
         Err(Error::Control)
     }
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 identity for Unix-only transport")
+)]
 fn identity(i: &Identity) -> Result<()> {
     for v in [&i.project_id, &i.snapshot_id, &i.job_id, &i.process_token] {
         id(v)?;
@@ -262,12 +333,20 @@ fn identity(i: &Identity) -> Result<()> {
     }
     Ok(())
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 references for Unix-only transport")
+)]
 fn reference(r: &ArtifactRef, role: BodyRole) -> Result<()> {
     id(&r.artifact_id)?;
     hash(&r.sha256)?;
     BodyLimit::new(role, r.byte_length)?;
     Ok(())
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 validation for Unix-only transport")
+)]
 fn validate_message(m: &Message) -> Result<()> {
     match m {
         Message::Hello(h) => {
@@ -297,6 +376,10 @@ fn validate_message(m: &Message) -> Result<()> {
     }
     Ok(())
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 sequence for Unix-only transport")
+)]
 fn kind_sequence(m: &Message) -> (&'static str, u32) {
     match m {
         Message::Hello(_) => ("hello", 0),
@@ -308,6 +391,10 @@ fn kind_sequence(m: &Message) -> (&'static str, u32) {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 envelope for Unix-only transport")
+)]
 struct Envelope {
     version: u32,
     kind: String,
@@ -322,14 +409,26 @@ struct Envelope {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 ready payload for Unix-only transport")
+)]
 struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 completion for Unix-only transport")
+)]
 struct Completed {
     result_sha256: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 failure for Unix-only transport")
+)]
 struct Failure {
     code: ErrorCode,
 }
@@ -446,9 +545,17 @@ pub(super) fn strict_body_json(bytes: &[u8]) -> Result<Value> {
     }
     Ok(v)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 payload for Unix-only transport")
+)]
 fn payload<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|_| Error::Control)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 encoding for Unix-only transport")
+)]
 pub fn encode_control(i: &Identity, m: &Message) -> Result<Vec<u8>> {
     // All strings/scalars are bounded before serialization; no body is serialized here.
     identity(i)?;
@@ -482,6 +589,10 @@ pub fn encode_control(i: &Identity, m: &Message) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 decoding for Unix-only transport")
+)]
 pub fn decode_control(
     bytes: &[u8],
     expected_identity: &Identity,
@@ -556,6 +667,10 @@ pub fn decode_control(
     }
     Ok(message)
 }
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "FWA1 control for Unix-only transport")
+)]
 pub fn read_control<R: Read>(r: &mut R, i: &Identity, e: Expected<'_>) -> Result<Message> {
     decode_control(&read_json_frame(r)?, i, e)
 }
