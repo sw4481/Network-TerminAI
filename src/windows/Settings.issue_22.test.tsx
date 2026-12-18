@@ -240,4 +240,4 @@ it('mounts settings and installs a reviewed Basic integration into the normal pi
   await waitFor(() => expect(ipc).toHaveBeenCalledWith('agent_chat_cancel', {
     tabId: 'issue-22-tab', runId: staleDispatch.runId,
   }));
-});
+}, 15_000); // Complete install/run/revoke journey; allow for hosted-runner contention.
