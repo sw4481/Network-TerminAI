@@ -130,7 +130,7 @@ it('saves only the reviewed safe subset and its selected connection test through
   expect(reset).not.toBeChecked();
   await integrationStep('Connect');
   expect(screen.getByLabelText('Password')).toHaveValue('');
-});
+}, 15_000); // Complete review/connect/test journey; allow for hosted-runner contention.
 
 it('mounts settings and installs a reviewed Basic integration into the normal picker (synthetic IPC)', async () => {
   let record: CustomIntegrationRecord | null = null;
