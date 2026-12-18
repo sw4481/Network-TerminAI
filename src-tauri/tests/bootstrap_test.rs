@@ -36,10 +36,14 @@ pub mod firewall_migration {
 #[cfg(test)]
 mod tests {
     use super::{
-        artifact, artifact_files,
-        artifact_service::{Publication, Service},
+        artifact,
         artifact_store::{self, ArtifactSpec, Owner},
         bootstrap::*,
+    };
+    #[cfg(unix)]
+    use super::{
+        artifact_files,
+        artifact_service::{Publication, Service},
         vault::VaultLock,
     };
     use parking_lot::Mutex;

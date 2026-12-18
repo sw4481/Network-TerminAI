@@ -16,9 +16,12 @@ pub mod artifact;
     unix,
     expect(unused_imports, reason = "Supervisor harness omits review transport")
 )]
-#[expect(
-    dead_code,
-    reason = "Supervisor harness borrows controller without review transport"
+#[cfg_attr(
+    unix,
+    expect(
+        dead_code,
+        reason = "Supervisor harness borrows controller without review transport"
+    )
 )]
 #[path = "../src/firewall_migration/controller.rs"]
 pub mod controller;
