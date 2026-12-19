@@ -32,6 +32,7 @@ mod serialization;
 pub use files::FileHandle;
 
 pub const ID_PREFIX: &str = "custom-integration-";
+const MAX_DEFINITION_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const VAULT_OWNER_KEY: &str = "ccie_native_integration_id";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -511,7 +512,7 @@ impl Runtime {
         let before = &active.record.draft;
         let after = &stored.record.draft;
         let operations = |d: &Value| d["operations"].as_array().cloned().unwrap_or_default();
-        // ponytail: pairwise review is bounded by the 2 MiB definition limit;
+        // ponytail: pairwise review is bounded by the 4 MiB definition limit;
         // index operation IDs if measured review latency warrants it.
         let old = operations(before);
         let new = operations(after);
@@ -1863,9 +1864,9 @@ fn validate_definition(value: &Value) -> Result<(), String> {
     if serde_json::to_vec(value)
         .map_err(|_| "Invalid definition")?
         .len()
-        > 2 * 1024 * 1024
+        > MAX_DEFINITION_BYTES
     {
-        return Err("Definition exceeds 2 MiB; import coverage is incomplete".into());
+        return Err("Definition exceeds 4 MiB; import coverage is incomplete".into());
     }
     importer::validate_reference_evidence(value)?;
     endpoint::validate(value)?;
@@ -2410,3 +2411,7 @@ mod http_error_tests;
 #[cfg(test)]
 #[path = "custom_integrations_catalog_documentation_tests.rs"]
 mod catalog_documentation_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_catalog_size_tests.rs"]
+mod catalog_size_tests;

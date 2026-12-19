@@ -1,5 +1,5 @@
 //! Deterministic, data-only API inventory. This module never owns transport.
-use super::{route, validate_definition};
+use super::{route, validate_definition, MAX_DEFINITION_BYTES};
 use crate::telemetry::definition::parse_document_with_limit;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1234,10 +1234,11 @@ fn import_context(
             let registry_bytes = serde_json::to_vec(&reference_evidence)
                 .map_err(|_| "Invalid reference evidence")?
                 .len();
-            if output_bytes.saturating_add(registry_bytes) > MAX_SOURCE_BYTES
-                || started.elapsed() > Duration::from_secs(5)
-            {
-                return Err("Expanded definition byte/time limit reached; coverage is incomplete; no truncated catalog was returned".into());
+            if output_bytes.saturating_add(registry_bytes) > MAX_DEFINITION_BYTES {
+                return Err("Expanded definition exceeds 4 MiB limit; coverage is incomplete; no truncated catalog was returned".into());
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                return Err("Definition expansion time limit reached; coverage is incomplete; no truncated catalog was returned".into());
             }
             operations.push(entry);
         }

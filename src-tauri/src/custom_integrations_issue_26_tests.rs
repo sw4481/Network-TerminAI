@@ -861,7 +861,9 @@ fn all_http_methods_and_output_limits_are_reported_without_task_filtering_or_tru
     let mut expanded = source(json!({
         "/one":{"$ref":"#/components/pathItems/Large"},
         "/two":{"$ref":"#/components/pathItems/Large"},
-        "/three":{"$ref":"#/components/pathItems/Large"}
+        "/three":{"$ref":"#/components/pathItems/Large"},
+        "/four":{"$ref":"#/components/pathItems/Large"},
+        "/five":{"$ref":"#/components/pathItems/Large"}
     }));
     expanded["components"]["pathItems"] =
         json!({"Large":{"get":{"description":"documentation. ".repeat(60000)}}});

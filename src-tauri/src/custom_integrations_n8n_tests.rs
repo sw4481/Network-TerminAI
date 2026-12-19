@@ -355,7 +355,7 @@ fn merged_small_sources_compact_only_provenance_when_the_combined_envelope_needs
 #[test]
 fn genuine_large_resolved_contracts_still_exceed_the_existing_bound_after_evidence_interning() {
     let mut spec = shared_responses();
-    spec["paths"] = json!({"/one":{"$ref":"#/components/pathItems/Large"},"/two":{"$ref":"#/components/pathItems/Large"},"/three":{"$ref":"#/components/pathItems/Large"}});
+    spec["paths"] = json!({"/one":{"$ref":"#/components/pathItems/Large"},"/two":{"$ref":"#/components/pathItems/Large"},"/three":{"$ref":"#/components/pathItems/Large"},"/four":{"$ref":"#/components/pathItems/Large"},"/five":{"$ref":"#/components/pathItems/Large"}});
     spec["components"] =
         json!({"pathItems":{"Large":{"get":{"description":"documentation. ".repeat(60000)}}}});
     let text = spec.to_string();
