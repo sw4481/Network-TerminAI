@@ -694,12 +694,26 @@ pub fn save_ai_message_with_agent(
     timestamp: i64,
     agent_id: Option<&str>,
 ) -> Result<String> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin ai_message save")?;
+    // UI-only workspaces need a durable history parent, not a restorable terminal.
+    if Uuid::parse_str(tab_id).is_ok() {
+        tx.execute(
+            "INSERT INTO tabs (id, title, shell_cmd, cwd, tab_type, closed_at)
+             VALUES (?, 'Workspace chat', '', '', 'chat', strftime('%s','now'))
+             ON CONFLICT(id) DO NOTHING",
+            params![tab_id],
+        )
+        .context("ensure workspace chat history")?;
+    }
     let id = Uuid::new_v4().to_string();
-    conn.execute(
+    tx.execute(
         "INSERT INTO ai_messages (id, tab_id, role, content, timestamp, agent_id) VALUES (?, ?, ?, ?, ?, ?)",
         params![id, tab_id, role, content, timestamp, agent_id],
     )
     .context("insert ai_message")?;
+    tx.commit().context("commit ai_message")?;
     Ok(id)
 }
 
