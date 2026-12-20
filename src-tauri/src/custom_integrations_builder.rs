@@ -1281,25 +1281,28 @@ fn apply(
         .cloned()
         .ok_or("Invalid Builder questions")?;
     if questions.iter().any(|q| {
-        q.as_str().is_none_or(|s| {
-            s.trim().is_empty()
-                || s.len() > 2048
-                || [
-                    "password",
-                    "credential",
-                    "secret",
-                    "api key",
-                    "api_key",
-                    "apikey",
-                    "access token",
-                    "private key",
-                ]
-                .iter()
-                .any(|word| s.to_lowercase().contains(word))
-        })
+        q.as_str()
+            .is_none_or(|s| s.trim().is_empty() || s.len() > 2048)
     }) {
         return Err("Builder questions must be bounded nonsecret clarification only; credentials belong in the native form".into());
     }
+    let question_count = questions.len();
+    questions.retain(|question| {
+        let text = question.as_str().unwrap().to_lowercase();
+        ![
+            "password",
+            "credential",
+            "secret",
+            "api key",
+            "api_key",
+            "apikey",
+            "access token",
+            "private key",
+        ]
+        .iter()
+        .any(|word| text.contains(word))
+    });
+    let omitted_questions = questions.len() != question_count;
     let (mut stored, old) = rt.load(&snapshot.id)?;
     let builder = stored
         .record
@@ -1356,7 +1359,9 @@ fn apply(
         {
             return Err("Builder cannot change source field contracts".into());
         }
-        field["label"] = hint["label"].clone();
+        if !omitted_questions {
+            field["label"] = hint["label"].clone();
+        }
     }
     let has_destination = stored.record.draft["servers"]
         .as_array()
@@ -1395,8 +1400,11 @@ fn apply(
         }
         questions.push(json!(auth_question));
     }
-    for key in ["name", "description", "instructions"] {
-        stored.record.draft[key] = metadata[key].clone();
+    // A response that asks for credentials cannot supply trusted presentation text.
+    if !omitted_questions {
+        for key in ["name", "description", "instructions"] {
+            stored.record.draft[key] = metadata[key].clone();
+        }
     }
     validate_definition(&stored.record.draft)?;
     stored.record.revision += 1;
@@ -1407,12 +1415,18 @@ fn apply(
         builder["canonical_documents_digest"] = json!(digest(&builder["documents"])?);
         builder["canonical_catalog_digest"] = json!(source_digest);
     }
+    let instructions = stored.record.draft["instructions"].as_str().unwrap_or("");
+    let instructions = if omitted_questions {
+        format!("Some generated questions were omitted. Enter authentication details only in the native Connect form, not in chat.\n{instructions}")
+    } else {
+        instructions.to_owned()
+    };
     let builder = stored.record.builder.as_mut().unwrap();
     builder["questions"] = json!(questions);
     builder["status"] = json!("completed");
     builder.as_object_mut().unwrap().remove("cleanup_error");
     builder.as_object_mut().unwrap().remove("error");
-    builder["messages"].as_array_mut().unwrap().push(json!({"role":"assistant","content":format!("{}\n{}",metadata["instructions"].as_str().unwrap(),questions.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))}));
+    builder["messages"].as_array_mut().unwrap().push(json!({"role":"assistant","content":format!("{}\n{}",instructions,questions.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))}));
     let text = serde_json::to_string(&stored).map_err(|_| "Invalid Builder metadata state")?;
     let mut db = rt.db.lock();
     // Wait for SQLite's actual writer reservation before taking job control.

@@ -2415,3 +2415,7 @@ mod catalog_documentation_tests;
 #[cfg(test)]
 #[path = "custom_integrations_catalog_size_tests.rs"]
 mod catalog_size_tests;
+
+#[cfg(test)]
+#[path = "custom_integrations_builder_questions_tests.rs"]
+mod builder_questions_tests;
