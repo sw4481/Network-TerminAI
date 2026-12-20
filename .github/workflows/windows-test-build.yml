@@ -92,11 +92,13 @@ jobs:
       - name: Prepare model resource for native tests and packaging
         run: bun scripts/fetch-whisper-model.mjs
 
-      - name: Run native catalog capacity regressions on Windows
+      - name: Run native catalog capacity and safe clarification regressions on Windows
         env:
           CCIE_REPO_ROOT: ${{ github.workspace }}
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib custom_integrations::catalog_size_tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib custom_integrations::builder_questions_tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib custom_integrations::issue_26_tests::all_http_methods_and_output_limits_are_reported_without_task_filtering_or_truncation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -134,7 +136,7 @@ jobs:
             commit = $env:GITHUB_SHA
             branch = $env:GITHUB_REF_NAME
             version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-            purpose = "Integration builder expanded catalog capacity test"
+            purpose = "Integration builder catalog capacity and safe clarification test"
             authenticodeStatus = (Get-AuthenticodeSignature $installer.FullName).Status.ToString()
             updaterSigned = $false
           } | ConvertTo-Json | Set-Content (Join-Path $artifact "build-info.json") -Encoding utf8
