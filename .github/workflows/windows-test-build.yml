@@ -92,7 +92,7 @@ jobs:
       - name: Prepare model resource for native tests and packaging
         run: bun scripts/fetch-whisper-model.mjs
 
-      - name: Run native catalog capacity and safe clarification regressions on Windows
+      - name: Run native integration and workspace chat regressions on Windows
         env:
           CCIE_REPO_ROOT: ${{ github.workspace }}
         run: |
@@ -103,6 +103,8 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib custom_integrations::issue_26_tests::all_http_methods_and_output_limits_are_reported_without_task_filtering_or_truncation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path src-tauri/Cargo.toml --locked --lib custom_integrations::n8n_tests::genuine_large_resolved_contracts_still_exceed_the_existing_bound_after_evidence_interning
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --test custom_integration_parameter_annotations_test --test ai_message_workspace_history_test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build installer without signed updater artifacts
@@ -136,7 +138,7 @@ jobs:
             commit = $env:GITHUB_SHA
             branch = $env:GITHUB_REF_NAME
             version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-            purpose = "Integration builder catalog capacity and safe clarification test"
+            purpose = "Integration settings, safe clarification and workspace chat history test"
             authenticodeStatus = (Get-AuthenticodeSignature $installer.FullName).Status.ToString()
             updaterSigned = $false
           } | ConvertTo-Json | Set-Content (Join-Path $artifact "build-info.json") -Encoding utf8
