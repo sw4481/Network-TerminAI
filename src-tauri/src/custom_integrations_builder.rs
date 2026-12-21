@@ -1801,6 +1801,19 @@ async fn build_inner(
     Ok(result)
 }
 
+fn same_setting_schema(left: &Value, right: &Value) -> bool {
+    let contract = |schema: &Value| {
+        let mut schema = schema.clone();
+        if let Some(object) = schema.as_object_mut() {
+            for annotation in ["description", "title", "example", "examples", "deprecated"] {
+                object.remove(annotation);
+            }
+        }
+        schema
+    };
+    contract(left) == contract(right)
+}
+
 /// Only proved noncredential scalar settings can become fixed native bindings.
 pub(super) fn source_fields(definition: &Value) -> Vec<Value> {
     let mut fields = BTreeMap::<String, Value>::new();
@@ -1819,7 +1832,7 @@ pub(super) fn source_fields(definition: &Value) -> Vec<Value> {
             let id = field["source_id"].as_str().unwrap().to_owned();
             field["operation_ids"] = json!([op["id"]]);
             if let Some(previous) = fields.get_mut(&id) {
-                if previous["schema"] != field["schema"] {
+                if !same_setting_schema(&previous["schema"], &field["schema"]) {
                     conflicts.insert(id.clone());
                 }
                 previous["required"] =
@@ -1873,9 +1886,10 @@ pub(super) fn operation_fields<'a>(
             .as_array()
             .and_then(|a| a.iter().find(|f| f["source_id"] == source["source_id"]))
             .ok_or("Documented parameters require explicit native settings fields")?;
-        if ["schema", "location", "name", "type", "secret"]
-            .iter()
-            .any(|key| field[*key] != source[*key])
+        if !same_setting_schema(&field["schema"], &source["schema"])
+            || ["location", "name", "type", "secret"]
+                .iter()
+                .any(|key| field[*key] != source[*key])
             || (source["required"] == true && field["required"] != true)
             || field["operation_ids"]
                 .as_array()
